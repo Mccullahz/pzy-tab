@@ -41,7 +41,7 @@ Requests failing either check are rejected with `401` before any parsing. Bodies
 | `POST /sync/fulfillment/events` | Ingest events pushed by the peer (single event or `{"events": [...]}`). Idempotent on `event_id`. |
 | `GET /sync/fulfillment/changes?since=<cursor>&limit=<n>` | Changes feed the peer pulls to reconcile. Cursor is this publisher's monotonic `seq`. |
 
-Both follow the shapes in §6 of the contract. Events PZY-Tab originates (`in_progress`, `roasting`, `roasted`, holds) are recorded to the local log and, when `SYNC_PEER_URL` is set, pushed to the peer with the same auth + signature (`Service.PushEvents` / `Service.PullChanges` in `backend/sync`).
+Both follow the shapes in §6 of the contract. Events PZY-Tab originates (`in_progress`, `roasting`, `roasted`, holds) are recorded to the local log and, when `SYNC_PEER_URL` is set, pushed to the peer with the same auth + signature (`Service.PushEvents` / `Service.PullChanges` in `roasterd/internal/sync`).
 
 Two further routes are **browser-facing** — they serve the tablet's order queue and so, unlike `/sync/*`, they do sit behind the app's CORS middleware. They are a read/claim surface for the operator, not a second ingest path:
 
@@ -64,7 +64,7 @@ Claiming an order attaches this roaster's subsequent roast events to it:
 
 Emitted events go through the same `Log.Apply` as anything inbound, so they obey the ownership and forward-only rules rather than bypassing them: an emit that isn't legal for the order's current state is logged and dropped, never forced. The push to the peer happens in the background — the roast floor never waits on the network, and a failed push is reconciled when the peer pulls `/changes`.
 
-`backend/data` has no knowledge of any of this. It announces roast lifecycle events via `data.OnRoastEvent` and `main` translates them, so a roaster with no sync credentials has no subscriber and the whole path is inert.
+`roasterd/internal/data` has no knowledge of any of this. It announces roast lifecycle events via `data.OnRoastEvent` and `main` translates them, so a roaster with no sync credentials has no subscriber and the whole path is inert.
 
 ## Reconciliation
 

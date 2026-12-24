@@ -1,45 +1,15 @@
 # Pzy Tab
 This project aims to create the Tablet interface for the Pzy Roaster. In creating this interface, my goal is to have a simple, intuitive web based interface that will be compatible with a variety of hardware options but targetting a touch screen "tablet" form factor. My testing device is a Lenovo Tab M11 4GB model. 
 
-Currently, I am still in the early stages of development. We have a very simple HTTP server tied in with our Typescript React frontend (Port 8000). Docker containers and compose are setup and staged for development purposes.
+PZY-Tab is the **control layer** for the roaster: it sends start/stop, heat, fan and drum-rotation commands to the roaster's embedded controller (which runs its own firmware, kept in a separate source), runs roast profiles, and shows what the drum is doing. The primary target is a kiosk tablet mounted on the roaster. The same codebase is the source for the web, Android and iOS apps.
 
-The development stack for this project is as follows:
+See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for the runtime design, the contracts between pieces, and the roadmap.
 
-On the device we will be running a Go backend and a React + tailwind "frontend". Breaking this down further, the backend should handle:
-
-    - Go (goroutines) async server
-
-    - Serial handler task to communicate with arduino. 
-
-    - WebSocket broadcast
-
-    - SQLite(potentially) logging
-
--REST endpoints:
-
-    - /start-roast
-
-    - /stop-roast
-
-    - /load & /unload-profile
-
-    - /status
-
-    - /health
-
-    - /more as needed
-
-The frontend should handle:
-
-    - React TS + Tailwind 
-
-    - Charting
-
-    - WebSocket client
-
-    - Kiosk Chromium
-
-This approach provides clear separation of logic and allows for flexibility when it comes to hardware choices. The backend can run virtually anywhere and allows for a variety of options when it comes to different devices as well.
+| Path | What it is |
+| --- | --- |
+| [`app/`](app) | React + TypeScript + Tailwind UI, the one client for kiosk, web and mobile |
+| [`roasterd/`](roasterd) | Go control daemon: profile engine, roaster API, storefront sync. The only thing that talks to the hardware (simulated until the device protocol lands) |
+| [`docs/`](docs) | Architecture, sync contract, redesign references |
 
 ## Running it
 
@@ -47,8 +17,8 @@ This approach provides clear separation of logic and allows for flexibility when
 docker compose up
 ```
 
-The frontend is served on port **8000** and the backend on **8080**, both bound to all
-interfaces, so any device on the same network can open the app at
+The app is served on port **8000** and roasterd on host port **8081** (8080 inside the
+container), both bound to all interfaces, so any device on the same network can open the app at
 `http://<host-ip>:8000` — a tablet, a phone, another laptop. No per-device setup:
 the dev server proxies `/api` through to the backend, so whichever host served the
 page also serves the API. The Backend URL field in Settings stays available for
