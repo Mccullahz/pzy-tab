@@ -1,7 +1,7 @@
 services:
   roaster-go:
     build:
-      context: ./backend
+      context: ./roasterd
     container_name: roaster-go
     # published on all interfaces so the backend can also be hit directly from
     # the LAN; the frontend itself reaches it over the compose network below.
@@ -11,7 +11,7 @@ services:
     ports:
       - "8081:8080"
     volumes:
-      - ./backend:/app
+      - ./roasterd:/app
     environment:
       # fulfillment sync (docs/SYNC.md). all three are empty unless set in .env,
       # and with no credentials the /sync routes are never registered.
@@ -26,7 +26,7 @@ services:
 
   frontend:
     build:
-      context: ./frontend
+      context: ./app
     container_name: roaster-frontend
     environment:
       # where the vite dev server proxies /api to, over the compose network.

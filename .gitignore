@@ -1,12 +1,18 @@
-# deps
-/node_modules
-/.pnp
+# deps -- unanchored so they match inside app/ (and any future package), not
+# just the repo root.
+node_modules/
+.pnp
 .pnp.js
 
 # build artifacts
-/build
-/dist
+build/
+dist/
+*.tsbuildinfo
 
+# go binaries. build with `go build -o bin/ ./cmd/roasterd` (or `go run`).
+/roasterd/bin/
+/roasterd/server
+/roasterd/roasterd
 
 # secrets
 .env
@@ -20,4 +26,3 @@
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
-
