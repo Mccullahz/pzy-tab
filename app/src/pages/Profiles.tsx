@@ -7,30 +7,53 @@ import { Link, useNavigate } from 'react-router-dom';
 import * as api from '../lib/api';
 import type { Profile } from '../lib/api';
 import { useSettings } from '../lib/settings';
+import { useRoaster } from '../hooks/useRoaster';
 import { formatClock } from '../lib/format';
 import MarketplaceModal from '../components/MarketplaceModal';
 import { PlusIcon, TrashIcon, CheckIcon, FolderIcon } from '../components/icons';
 
+const pillBtn =
+	'inline-flex min-h-[3rem] items-center justify-center gap-2 rounded-full border border-theme-border px-5 py-2 text-sm uppercase tracking-[0.15em] transition-colors active:bg-theme-foreground/10 disabled:opacity-50 disabled:active:bg-transparent';
+
+function describe(e: unknown, conflict: string): string {
+	const msg = e instanceof Error ? e.message : '';
+	if (/\b409\b/.test(msg)) return conflict;
+	if (/timed out/i.test(msg) || (e instanceof Error && (e.name === 'AbortError' || e.name === 'TimeoutError')))
+		return 'The roaster did not respond in time.';
+	if (e instanceof TypeError) return 'Could not reach the roaster.';
+	return msg || 'Unknown error.';
+}
+
 export default function Profiles() {
 	const { settings } = useSettings();
+	const { status } = useRoaster();
 	const navigate = useNavigate();
 	const url = settings.backendUrl;
 
 	const [profiles, setProfiles] = useState<Profile[]>([]);
+	const [loaded, setLoaded] = useState(false);
 	const [activeName, setActiveName] = useState<string | undefined>();
 	const [error, setError] = useState<string | null>(null);
+	const [actionError, setActionError] = useState<{ name: string; message: string } | null>(null);
 	const [busy, setBusy] = useState<string | null>(null);
 	const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 	const [marketOpen, setMarketOpen] = useState(false);
 
+	const running = !!status?.running;
+	// the live status wins once it's in, so a profile loaded from Control shows
+	// as active here without a refetch.
+	const active = status?.active_profile?.name ?? activeName;
+
 	const refresh = useCallback(async () => {
 		try {
 			const [ps, st] = await Promise.all([api.getProfiles(url), api.getStatus(url)]);
-			setProfiles(ps);
+			setProfiles(ps ?? []);
 			setActiveName(st.active_profile?.name);
 			setError(null);
 		} catch {
 			setError('Could not reach the roaster.');
+		} finally {
+			setLoaded(true);
 		}
 	}, [url]);
 
@@ -40,9 +63,15 @@ export default function Profiles() {
 
 	const load = async (name: string) => {
 		setBusy(name);
+		setActionError(null);
 		try {
 			await api.loadProfile(url, name);
 			await refresh();
+		} catch (e) {
+			setActionError({
+				name,
+				message: `Could not load: ${describe(e, 'stop the roast to change program.')}`,
+			});
 		} finally {
 			setBusy(null);
 		}
@@ -50,10 +79,16 @@ export default function Profiles() {
 
 	const remove = async (name: string) => {
 		setBusy(name);
+		setActionError(null);
 		try {
 			await api.deleteProfile(url, name);
 			setConfirmDelete(null);
 			await refresh();
+		} catch (e) {
+			setActionError({
+				name,
+				message: `Could not delete: ${describe(e, 'it is in use by the running roast.')}`,
+			});
 		} finally {
 			setBusy(null);
 		}
@@ -68,11 +103,11 @@ export default function Profiles() {
 						Roast programs. Load one to make it active for the next roast.
 					</p>
 				</div>
-				<div className="flex gap-2">
+				<div className="flex flex-wrap gap-3">
 					<button
 						type="button"
 						onClick={() => setMarketOpen(true)}
-						className="inline-flex items-center gap-2 rounded-full border border-theme-border px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-foreground transition-colors hover:border-theme-accent"
+						className={`${pillBtn} text-theme-foreground hover:border-theme-accent`}
 					>
 						<FolderIcon className="h-5 w-5" />
 						Marketplace
@@ -80,7 +115,7 @@ export default function Profiles() {
 					<button
 						type="button"
 						onClick={() => navigate('/profiles/new')}
-						className="inline-flex items-center gap-2 rounded-full bg-theme-accent px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-accent-fg transition-transform hover:scale-[1.02]"
+						className="inline-flex min-h-[3rem] items-center gap-2 rounded-full bg-theme-accent px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-accent-fg transition-transform hover:scale-[1.02] active:scale-[0.97] active:brightness-90"
 					>
 						<PlusIcon className="h-5 w-5" />
 						New Profile
@@ -90,9 +125,18 @@ export default function Profiles() {
 
 			{error && <p className="text-sm text-theme-accent">{error}</p>}
 
+			{running && (
+				<p className="text-sm text-theme-muted">
+					A roast is running. Stop the roast to change program or delete the one in use.
+				</p>
+			)}
+
 			<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
 				{profiles.map((p) => {
-					const isActive = p.name === activeName;
+					const isActive = p.name === active;
+					const inUse = isActive && running;
+					const isBusy = busy === p.name;
+					const err = actionError?.name === p.name ? actionError.message : null;
 					return (
 						<div
 							key={p.name}
@@ -102,10 +146,10 @@ export default function Profiles() {
 							].join(' ')}
 						>
 							<div className="flex items-start justify-between gap-3">
-								<h2 className="font-serif text-2xl text-theme-foreground">{p.name}</h2>
+								<h2 className="min-w-0 break-words font-serif text-2xl text-theme-foreground">{p.name}</h2>
 								{isActive && (
 									<span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-theme-accent px-2 py-0.5 text-xs uppercase tracking-[0.15em] text-theme-accent">
-										<CheckIcon className="h-3.5 w-3.5" /> Active
+										<CheckIcon className="h-3.5 w-3.5" /> {inUse ? 'Running' : 'Active'}
 									</span>
 								)}
 							</div>
@@ -117,58 +161,79 @@ export default function Profiles() {
 								<Field label="Steps" value={String(p.steps?.length ?? 0)} />
 							</dl>
 
+							{err && <p className="text-sm text-theme-accent">{err}</p>}
+
 							{confirmDelete === p.name ? (
-								<div className="mt-auto flex items-center justify-between gap-2 rounded-design border border-theme-accent/60 bg-theme-accent/10 px-3 py-2">
-									<span className="text-sm text-theme-foreground">Delete this profile?</span>
-									<div className="flex gap-2">
-										<button
-											type="button"
-											onClick={() => remove(p.name)}
-											disabled={busy === p.name}
-											className="rounded-full bg-theme-accent px-3 py-1 text-xs uppercase tracking-[0.1em] text-theme-accent-fg"
-										>
-											Delete
-										</button>
+								<div className="mt-auto flex flex-col gap-3 rounded-design border border-theme-status-warn/60 bg-theme-status-warn/10 p-3">
+									<span className="text-sm text-theme-foreground">
+										Delete “{p.name}”? This can’t be undone.
+									</span>
+									<div className="flex items-center justify-between gap-3">
 										<button
 											type="button"
 											onClick={() => setConfirmDelete(null)}
-											className="rounded-full border border-theme-border px-3 py-1 text-xs uppercase tracking-[0.1em] text-theme-muted"
+											className={`${pillBtn} text-theme-foreground hover:border-theme-accent`}
 										>
 											Cancel
+										</button>
+										<button
+											type="button"
+											onClick={() => remove(p.name)}
+											disabled={isBusy || inUse}
+											className="min-h-[3rem] rounded-full bg-theme-status-warn px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-page transition-transform active:scale-[0.97] active:brightness-90 disabled:opacity-50"
+										>
+											{isBusy ? 'Deleting…' : 'Delete'}
 										</button>
 									</div>
 								</div>
 							) : (
-								<div className="mt-auto flex items-center gap-2">
-									<button
-										type="button"
-										onClick={() => load(p.name)}
-										disabled={isActive || busy === p.name}
-										className="flex-1 rounded-full border border-theme-border px-4 py-2 text-sm uppercase tracking-[0.15em] text-theme-foreground transition-colors hover:border-theme-accent disabled:opacity-50"
-									>
-										{isActive ? 'Loaded' : busy === p.name ? 'Loading…' : 'Load'}
-									</button>
-									<Link
-										to={`/profiles/${encodeURIComponent(p.name)}/edit`}
-										className="rounded-full border border-theme-border px-4 py-2 text-sm uppercase tracking-[0.15em] text-theme-muted transition-colors hover:text-theme-foreground"
-									>
-										Edit
-									</Link>
-									<button
-										type="button"
-										onClick={() => setConfirmDelete(p.name)}
-										aria-label="Delete profile"
-										className="rounded-full border border-theme-border p-2 text-theme-muted transition-colors hover:border-theme-accent hover:text-theme-accent"
-									>
-										<TrashIcon className="h-5 w-5" />
-									</button>
+								<div className="mt-auto flex flex-col gap-2">
+									<div className="flex items-center gap-3">
+										<button
+											type="button"
+											onClick={() => load(p.name)}
+											disabled={isActive || isBusy || running}
+											className={`${pillBtn} flex-1 text-theme-foreground hover:border-theme-accent`}
+										>
+											{isActive ? 'Loaded' : isBusy ? 'Loading…' : 'Load'}
+										</button>
+										<Link
+											to={`/profiles/${encodeURIComponent(p.name)}/edit`}
+											className={`${pillBtn} text-theme-muted hover:text-theme-foreground`}
+										>
+											Edit
+										</Link>
+										{/* destructive action set apart from the rest */}
+										<button
+											type="button"
+											onClick={() => {
+												setActionError(null);
+												setConfirmDelete(p.name);
+											}}
+											disabled={inUse}
+											aria-label={`Delete ${p.name}`}
+											className="ml-3 flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-theme-border text-theme-muted transition-colors hover:border-theme-status-warn hover:text-theme-status-warn active:bg-theme-status-warn/15 disabled:opacity-40 disabled:active:bg-transparent"
+										>
+											<TrashIcon className="h-5 w-5" />
+										</button>
+									</div>
+									{running && !isActive && (
+										<p className="text-xs text-theme-muted">Stop the roast to change program.</p>
+									)}
+									{inUse && (
+										<p className="text-xs text-theme-muted">
+											Running now. Stop the roast to delete or rename it.
+										</p>
+									)}
 								</div>
 							)}
 						</div>
 					);
 				})}
 
-				{profiles.length === 0 && !error && (
+				{!loaded && <p className="text-sm text-theme-muted">Loading profiles…</p>}
+
+				{loaded && profiles.length === 0 && !error && (
 					<p className="text-sm text-theme-muted">
 						No profiles saved yet. Create one, or import from the marketplace.
 					</p>
@@ -187,9 +252,9 @@ export default function Profiles() {
 
 function Field({ label, value }: { label: string; value: string }) {
 	return (
-		<div>
-			<dt className="text-[0.6rem] uppercase tracking-[0.15em] text-theme-muted">{label}</dt>
-			<dd className="mt-0.5 font-medium text-theme-foreground">{value}</dd>
+		<div className="min-w-0">
+			<dt className="text-xs uppercase tracking-[0.1em] text-theme-muted">{label}</dt>
+			<dd className="mt-0.5 break-words font-medium text-theme-foreground">{value}</dd>
 		</div>
 	);
 }

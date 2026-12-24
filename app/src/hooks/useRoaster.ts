@@ -1,79 +1,43 @@
-// polls /status on the configured interval and keeps a running time-series of
-// (elapsed, temperature) samples for the live graph. also exposes the roast
-// control actions, each of which folds its fresh Status back into local state so
-// the UI reacts immediately without waiting for the next poll.
+// shared roaster state. ONE poll loop runs app-wide (RoasterProvider, mounted in
+// App) and every consumer reads the same snapshot through useRoaster(), so the
+// persistent Stop bar, the Control page and the profile pages never disagree
+// about whether a roast is running.
+//
+// actions (start/stop/load/override) fold their fresh Status back into the
+// shared state immediately. on failure they set `error` (shown app-wide as a
+// toast) AND reject, so a caller that wants an inline message can still catch.
 
-import { useCallback, useEffect, useState } from 'react';
-import { useSettings } from '../lib/settings';
-import * as api from '../lib/api';
+import { createContext, useContext } from 'react';
 import type { OverrideParam, OverridePatch, Status } from '../lib/api';
 
 export type Sample = { t: number; temp: number };
 
-// cap the retained series; a 13 min roast at 1 Hz is ~780 points.
-const MAX_SAMPLES = 1500;
+export type RoasterContextValue = {
+	status: Status | null;
+	samples: Sample[];
+	// null until the first poll settles: "unknown" is not the same as "fine".
+	connected: boolean | null;
+	// a start/stop/load is in flight. shared so every Start/Stop button in the
+	// app disables together.
+	busy: boolean;
+	// performance.now() when status.running last flipped (0 = never seen a flip).
+	// Start/Stop buttons ignore taps for a moment after it, so the second tap of
+	// a double-tap can't land on the button's new meaning.
+	flippedAt: number;
+	// the last failed action's message, until dismissed or a later action succeeds.
+	error: string | null;
+	clearError: () => void;
+	start: () => Promise<void>;
+	stop: () => Promise<void>;
+	load: (name: string) => Promise<void>;
+	setOverride: (patch: OverridePatch) => Promise<void>;
+	clearOverride: (param: OverrideParam) => Promise<void>;
+};
 
-export function useRoaster() {
-	const { settings } = useSettings();
-	const { backendUrl, pollMs } = settings;
+export const RoasterContext = createContext<RoasterContextValue | null>(null);
 
-	const [status, setStatus] = useState<Status | null>(null);
-	const [samples, setSamples] = useState<Sample[]>([]);
-	const [connected, setConnected] = useState(true);
-
-	const ingest = useCallback((s: Status) => {
-		setStatus(s);
-		setSamples((prev) => {
-			// idle and reset: clear any leftover series from a previous roast.
-			if (!s.running && s.elapsed_seconds === 0) return prev.length ? [] : prev;
-			const last = prev[prev.length - 1];
-			// a fresh roast rewinds elapsed -> start a new series at the origin.
-			if (last && s.elapsed_seconds < last.t) {
-				return [{ t: s.elapsed_seconds, temp: s.temperature }];
-			}
-			// only append when the clock has advanced to a new second.
-			if (!last || s.elapsed_seconds > last.t) {
-				const next = [...prev, { t: s.elapsed_seconds, temp: s.temperature }];
-				return next.length > MAX_SAMPLES ? next.slice(next.length - MAX_SAMPLES) : next;
-			}
-			return prev;
-		});
-	}, []);
-
-	useEffect(() => {
-		let alive = true;
-		const poll = async () => {
-			try {
-				const s = await api.getStatus(backendUrl);
-				if (!alive) return;
-				setConnected(true);
-				ingest(s);
-			} catch {
-				if (alive) setConnected(false);
-			}
-		};
-		poll();
-		const id = setInterval(poll, pollMs);
-		return () => {
-			alive = false;
-			clearInterval(id);
-		};
-	}, [backendUrl, pollMs, ingest]);
-
-	const start = useCallback(async () => ingest(await api.startRoast(backendUrl)), [backendUrl, ingest]);
-	const stop = useCallback(async () => ingest(await api.stopRoast(backendUrl)), [backendUrl, ingest]);
-	const load = useCallback(
-		async (name: string) => ingest(await api.loadProfile(backendUrl, name)),
-		[backendUrl, ingest],
-	);
-	const setOverride = useCallback(
-		async (patch: OverridePatch) => ingest(await api.setOverride(backendUrl, patch)),
-		[backendUrl, ingest],
-	);
-	const clearOverride = useCallback(
-		async (param: OverrideParam) => ingest(await api.clearOverride(backendUrl, param)),
-		[backendUrl, ingest],
-	);
-
-	return { status, samples, connected, start, stop, load, setOverride, clearOverride };
+export function useRoaster(): RoasterContextValue {
+	const ctx = useContext(RoasterContext);
+	if (!ctx) throw new Error('useRoaster must be used within a RoasterProvider');
+	return ctx;
 }

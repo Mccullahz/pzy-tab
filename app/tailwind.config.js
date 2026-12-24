@@ -15,6 +15,11 @@ const themed =
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: 'class',
+  // touch-first: `hover:` styles only apply on devices that can actually hover,
+  // so a tapped button doesn't stay stuck in its hover state on the tablet.
+  future: {
+    hoverOnlyWhenSupported: true,
+  },
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
@@ -26,11 +31,15 @@ export default {
         sans: ['"Inter"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
       },
       maxWidth: {
-        container: '1280px',
+        container: '80rem',
+        shell: '100rem',
       },
       spacing: {
-        gutter: '24px',
-        page: '40px',
+        gutter: '1.5rem',
+        page: '2.5rem',
+        // touch targets: 3rem minimum, 3.5rem for roast-critical controls
+        touch: '3rem',
+        'touch-lg': '3.5rem',
       },
       borderRadius: {
         design: '1rem',
@@ -39,9 +48,11 @@ export default {
       },
       transitionTimingFunction: {
         quiet: 'var(--ease-quiet)',
+        sheet: 'var(--ease-sheet)',
       },
       transitionDuration: {
         comfortable: 'var(--duration-comfortable)',
+        sheet: 'var(--duration-sheet)',
       },
       /* Tailwind consumes modular CSS vars — remap in one place via index.css */
       colors: {
@@ -55,6 +66,8 @@ export default {
           accent: themed('--theme-accent'),
           'accent-fg': themed('--theme-accent-foreground'),
           nav: themed('--theme-nav-bg'),
+          stop: themed('--theme-stop'),
+          'stop-fg': themed('--theme-stop-foreground'),
           /* fulfillment status roles — see index.css */
           'status-waiting': themed('--theme-status-waiting'),
           'status-active': themed('--theme-status-active'),

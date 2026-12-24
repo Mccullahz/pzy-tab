@@ -59,19 +59,42 @@ function join(base: string, path: string): string {
 	return base.replace(/\/$/, '') + path;
 }
 
-async function request<T>(base: string, path: string, init?: RequestInit): Promise<T> {
-	const res = await fetch(join(base, path), {
-		headers: { 'Content-Type': 'application/json' },
-		...init,
-	});
+// a hung backend must surface as an error, not a request that never settles --
+// the UI keys its "disconnected" state and button busy flags off these.
+const DEFAULT_TIMEOUT_MS = 5000;
+
+type RequestOptions = RequestInit & { timeoutMs?: number };
+
+async function request<T>(base: string, path: string, init: RequestOptions = {}): Promise<T> {
+	const { timeoutMs = DEFAULT_TIMEOUT_MS, ...rest } = init;
+	const method = (rest.method ?? 'GET').toUpperCase();
+	// GETs carry no Content-Type so they stay "simple" requests (no CORS
+	// preflight); every mutating request declares JSON, which the backend requires.
+	const headers = new Headers(rest.headers);
+	if (method !== 'GET' && method !== 'HEAD' && !headers.has('Content-Type')) {
+		headers.set('Content-Type', 'application/json');
+	}
+	const ctrl = new AbortController();
+	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+	let res: Response;
+	try {
+		res = await fetch(join(base, path), { ...rest, headers, signal: ctrl.signal });
+	} catch (err) {
+		if (ctrl.signal.aborted) throw new Error(`${path} timed out after ${timeoutMs / 1000}s`);
+		throw err;
+	} finally {
+		clearTimeout(timer);
+	}
 	if (!res.ok) {
 		throw new Error(`${path} -> ${res.status} ${res.statusText}`);
 	}
 	return res.json() as Promise<T>;
 }
 
-export function getStatus(base: string): Promise<Status> {
-	return request<Status>(base, '/status');
+// polled every second, so it gets a shorter fuse than actions: a dead link should
+// flip the UI to "disconnected" within a couple of seconds.
+export function getStatus(base: string, timeoutMs = 2500): Promise<Status> {
+	return request<Status>(base, '/status', { timeoutMs });
 }
 
 export function startRoast(base: string): Promise<Status> {
