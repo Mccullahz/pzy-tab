@@ -22,17 +22,45 @@ Sync activates only when **both** credentials are present at startup:
 | `SYNC_AUTH_TOKEN` (or `SYNC_AUTH_TOKEN_FILE`) | Shared bearer token for service-to-service auth. Sent on outbound requests; required on inbound ones. |
 | `SYNC_SIGNING_SECRET` (or `SYNC_SIGNING_SECRET_FILE`) | Key for HMAC-SHA256 body signatures. |
 | `SYNC_PEER_URL` | Base URL of the peer's sync API (e.g. `https://store.example.com`). Optional — without it, inbound sync still works but PZY-Tab never pushes/pulls outbound. |
+| `SYNC_ALLOW_INSECURE` | Set to `1` to allow a plain `http://` peer URL to any host. Leave unset outside a trusted network. |
 
 `*_FILE` variants point at a mounted secret file and take precedence over the plain variable (matching the store repo's secret convention). Generate both values with something like `openssl rand -hex 32`; they are independent secrets and should be rotated independently.
+
+Configuration **fails closed**: on any of the problems below roasterd logs the reason (never the secret values) and runs with sync disabled.
+
+- A `*_FILE` variable is set but the file can't be read. There is no fallback to the plain variable.
+- Only one of the two credentials is set, or `SYNC_PEER_URL` is set without them.
+- A credential is shorter than **32 bytes** after trimming, or the token equals the signing secret.
+- `SYNC_PEER_URL` is not `https://`. Plain `http://` is accepted only for loopback, private-range or link-local IP literals, `localhost` and `host.docker.internal`, or with `SYNC_ALLOW_INSECURE=1`. Credentials (`user:pass@`), queries and fragments are always refused.
+
+The outbound client never follows redirects, so a 3xx from the peer can't re-send the bearer token, the signature or a signed body somewhere else. It also has a 10s timeout.
 
 ## What verification looks like on the wire
 
 Per §9 of the contract, every sync request carries two things:
 
 1. `Authorization: Bearer <token>` — compared in constant time against the configured token.
-2. `X-Pzy-Signature: <hex>` — HMAC-SHA256 over the **raw request body** using the signing secret. Because every event embeds a unique `event_id` and application is idempotent (§4.3), a replayed body is inert: it verifies, but applying it is a no-op.
+2. `X-Pzy-Signature: <hex>` — HMAC-SHA256 over the **raw request body** using the signing secret.
 
-Requests failing either check are rejected with `401` before any parsing. Bodies are capped at 1 MiB. These endpoints are service-to-service only — they are intentionally **outside** the CORS middleware the browser-facing endpoints use, and should not be exposed to browsers.
+Requests failing either check are rejected with `401` before any parsing. Bodies are capped at 1 MiB. These endpoints are service-to-service only. The browser guard (`internal/api/guard.go`) passes `/sync/*` straight through without CORS headers, so browsers can't use them. Don't expose them to browsers.
+
+**Replay protection is limited.** The signature covers only the body. It has no timestamp or nonce, so a captured request stays valid forever. Within one process lifetime, `event_id` dedup turns a replay into a no-op. But the dedup set is **in memory**: after a restart, a replayed body is applied again. The forward-only ladder and terminal guard limit the harm, since a replay can never move an order backwards. The planned fix is a v2 signature that covers a timestamp with a freshness window, which needs a lockstep change with the storefront. Until then, keep the channel on TLS (see the https rule above).
+
+### What the peer is trusted with
+
+- **Source check.** The peer is the store, so every event it delivers, pushed or pulled, must carry `source: "store"`. Anything else, including events claiming to be from `pzy-tab`, is refused before application, counted, and logged. A push answers `ignored` for that event without saying why.
+- **Limits.** These apply to inbound events:
+
+  | Limit | Value |
+  | --- | --- |
+  | Events per push | 500 (`413` above that) |
+  | `event_id` | Up to 64 characters of `[A-Za-z0-9_-]` (UUIDs fit) |
+  | `order_id` | Same character set, up to 128 characters |
+  | Free-text fields (`note`, `actor`, `reason`, `tracking_number`, `carrier`, …) | 1 KiB each |
+  | `items` | Must be a JSON array, at most 64 KiB |
+
+  Events outside these limits are refused individually.
+- **Retention.** Only events that changed state go into the log, the `/changes` feed and the dedup set. Ignored deliveries are counted and dropped, so they can't grow memory. An event ignored for an unknown order can still apply once the order is backfilled.
 
 ## Endpoints (when enabled)
 
@@ -41,15 +69,17 @@ Requests failing either check are rejected with `401` before any parsing. Bodies
 | `POST /sync/fulfillment/events` | Ingest events pushed by the peer (single event or `{"events": [...]}`). Idempotent on `event_id`. |
 | `GET /sync/fulfillment/changes?since=<cursor>&limit=<n>` | Changes feed the peer pulls to reconcile. Cursor is this publisher's monotonic `seq`. |
 
-Both follow the shapes in §6 of the contract. Events PZY-Tab originates (`in_progress`, `roasting`, `roasted`, holds) are recorded to the local log and, when `SYNC_PEER_URL` is set, pushed to the peer with the same auth + signature (`Service.PushEvents` / `Service.PullChanges` in `roasterd/internal/sync`).
+Both follow the shapes in §6 of the contract. On `/changes`, `since` must be a non-negative integer (default `0`) and `limit` an integer of 1 or more (default `100`, values above `500` are capped). Bad values get `400`. Events PZY-Tab originates (`in_progress`, `roasting`, `roasted`, holds) are recorded to the local log and, when `SYNC_PEER_URL` is set, pushed to the peer with the same auth + signature (`Service.PushEvents` / `Service.PullChanges` in `roasterd/internal/sync`).
 
-Two further routes are **browser-facing** — they serve the tablet's order queue and so, unlike `/sync/*`, they do sit behind the app's CORS middleware. They are a read/claim surface for the operator, not a second ingest path:
+Two further routes are **browser-facing**. They serve the tablet's order queue, so unlike `/sync/*` they sit behind the app's guard: host and origin allowlists, JSON-only bodies capped at 64 KiB, and the optional `ROASTERD_CONTROL_TOKEN` on POSTs. They are a read/claim surface for the operator, not a second ingest path:
 
 | Route | Purpose |
 | --- | --- |
 | `GET /orders` | The order board plus `active_order_id`. Registered only when sync is enabled. |
-| `POST /orders/select` | Claim an order for this roaster (advances it to `in_progress`), or release with `""`. |
+| `POST /orders/select` | Claim an order for this roaster (advances it to `in_progress`), or release with an explicit `{"order_id": ""}`. A missing, blank or malformed `order_id` is `400`. |
 | `GET /capabilities` | Always registered. Reports `sync_enabled` so a standalone install can hide the Orders tab. |
+
+Board line items are trimmed to the fields the roast floor uses: `product_id`, `name`, `roast`, `quantity`, `net_weight_grams` and `kind`. Prices (`unit_cents`) and any other snapshot fields stay off the tablet. The original event, unmodified, remains in the log for the peer.
 
 ## What the roast floor reports
 
@@ -68,7 +98,14 @@ Emitted events go through the same `Log.Apply` as anything inbound, so they obey
 
 ## Reconciliation
 
-PZY-Tab polls the peer's changes feed every 30s (`Service.StartReconcile`), pulling from a cursor and paging until the peer says there's no more. This is what puts orders on the board — and it's the §6.3 backfill path, so a lifecycle event for an order we never saw created stops being permanently lost.
+PZY-Tab polls the peer's changes feed every 30s (`Service.StartReconcile`), pulling from a cursor and paging until the peer says there's no more. After consecutive failures the delay doubles, up to 10 minutes, and the first success resets it.
+
+Each page is checked before anything in it is applied. A page that fails any of these checks is rejected and the cursor doesn't move:
+
+- The response is `application/json` and at most 4 MiB.
+- It has at most `limit` events.
+- Every event carries a `seq` greater than `since`, in ascending order.
+- `next_cursor` equals the last `seq`, or `since` when the page is empty. This stops a bogus huge cursor from silently skipping all future orders. This is what puts orders on the board — and it's the §6.3 backfill path, so a lifecycle event for an order we never saw created stops being permanently lost.
 
 The cursor is deliberately **not** persisted. The event log is in-memory, so a restarted roaster has to replay the peer's whole feed to rebuild its board anyway; application is idempotent, so replaying is free of side effects.
 
@@ -93,7 +130,7 @@ Known asymmetries with that storefront, handled on our side:
 
 ## Not yet wired
 
-- **The event log is in-memory.** A restart loses the log, the order board, and the `event_id` dedup set. The peer's feed is replayed on boot, which rebuilds order state, but events *we* originated and already pushed are gone from our own `/changes` feed.
+- **The event log is in-memory.** A restart loses the log, the order board, and the `event_id` dedup set. The peer's feed is replayed on boot, which rebuilds the store-side order state. Events *we* originated and already pushed are gone from our own `/changes` feed. The store's feed only carries its own events, so after a restart an order we had advanced shows at its last store-side stage (for example `new`) until the store ships it. Replayed requests also re-apply after a restart (see above).
 - **Holds are consumed but never originated.** The roast floor has no way to flag a problem back to the store.
 
 ## Threat model summary
@@ -102,6 +139,9 @@ Known asymmetries with that storefront, handled on our side:
 | --- | --- |
 | Random installs connecting to PZY Coffee (or any store) | Store requires its own issued token + signature; nothing to connect with ships in this repo. |
 | Unverified parties pushing fake orders/status into a roaster | Bearer + HMAC required before parsing; unauthenticated `/sync/*` is 404/401. |
-| Replayed requests | `event_id` dedup makes replays no-ops; signatures prevent tampering. |
+| Replayed requests | Signatures prevent tampering. `event_id` dedup makes replays no-ops **until a restart** (the dedup set is in memory). Planned fix: a v2 signature that covers a timestamp. |
+| A peer forging roast-floor progress | Inbound events must claim `source: "store"`. Ownership and forward-only rules apply on top. |
+| A peer exhausting memory or stalling intake | Batch, field and page size limits. Ignored events aren't retained. `next_cursor` is checked against the page. Failures back off. |
+| Credentials leaking via redirect or cleartext | Redirects aren't followed. `https` is required except to local or private addresses. |
 | Stale/out-of-order updates | Forward-only ordinal ladder (§4) converges regardless of delivery order. |
 | Customer PII exposure on the roast floor | Contract sends order id, items, weights, status — no names/addresses by default (§9). |

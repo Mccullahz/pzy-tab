@@ -9,7 +9,7 @@ import { useNavigate, useParams, Link } from 'react-router-dom';
 import * as api from '../lib/api';
 import type { Step, StepMode } from '../lib/api';
 import { useSettings } from '../lib/settings';
-import { DEFAULT_STEPS, newStep, totalDuration, predictedFinalTemp } from '../lib/profile';
+import { DEFAULT_STEPS, LIMITS, newStep, profileProblems, totalDuration, predictedFinalTemp } from '../lib/profile';
 import { formatClock, formatTemp } from '../lib/format';
 import ProfilePlanChart from '../components/ProfilePlanChart';
 import { PlusIcon, TrashIcon } from '../components/icons';
@@ -81,7 +81,11 @@ export default function ProfileEditor() {
 		patchStep(i, mode === 'hold' ? { mode, ror_end: form.steps[i].ror } : { mode });
 
 	const addStep = () =>
-		setForm((f) => ({ ...f, steps: [...f.steps, newStep(f.steps[f.steps.length - 1])] }));
+		setForm((f) =>
+			f.steps.length >= LIMITS.maxSteps
+				? f
+				: { ...f, steps: [...f.steps, newStep(f.steps[f.steps.length - 1])] },
+		);
 
 	const removeStep = (i: number) =>
 		setForm((f) => ({ ...f, steps: f.steps.filter((_, idx) => idx !== i) }));
@@ -96,7 +100,9 @@ export default function ProfileEditor() {
 		});
 
 	const trimmed = form.name.trim();
-	const canSave = trimmed.length > 0 && form.steps.length > 0 && !saving;
+	// the backend rejects out-of-range profiles outright, so check up front.
+	const problems = profileProblems(form);
+	const canSave = problems.length === 0 && !saving;
 
 	const save = async () => {
 		if (!canSave) return;
@@ -116,8 +122,10 @@ export default function ProfileEditor() {
 				await api.deleteProfile(settings.backendUrl, routeName);
 			}
 			navigate('/profiles');
-		} catch {
-			setError('Failed to save the profile.');
+		} catch (e) {
+			// 400 = validation, 409 = active profile mid-roast or library full:
+			// the backend's own wording says which.
+			setError(api.errorMessage(e, 'Could not reach the roaster.'));
 			setSaving(false);
 		}
 	};
@@ -157,6 +165,13 @@ export default function ProfileEditor() {
 			</div>
 
 			{error && <p className="text-sm text-theme-accent">{error}</p>}
+			{problems.length > 0 && trimmed.length > 0 && (
+				<ul className="list-inside list-disc text-sm text-theme-accent">
+					{problems.slice(0, 6).map((p) => (
+						<li key={p}>{p}</li>
+					))}
+				</ul>
+			)}
 
 			{/* metadata */}
 			<section className="grid grid-cols-1 gap-4 rounded-design-lg border border-theme-border bg-theme-subtle p-5 sm:grid-cols-3">
@@ -164,6 +179,7 @@ export default function ProfileEditor() {
 					<input
 						className={inputClass}
 						value={form.name}
+						maxLength={LIMITS.nameMax}
 						onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
 						placeholder="e.g. Colombia Huila"
 					/>
@@ -172,6 +188,7 @@ export default function ProfileEditor() {
 					<input
 						className={inputClass}
 						value={form.roast_level}
+						maxLength={LIMITS.textMax}
 						onChange={(e) => setForm((f) => ({ ...f, roast_level: e.target.value }))}
 						placeholder="AG:70-75"
 					/>
@@ -180,6 +197,7 @@ export default function ProfileEditor() {
 					<input
 						className={inputClass}
 						value={form.target_weight}
+						maxLength={LIMITS.textMax}
 						onChange={(e) => setForm((f) => ({ ...f, target_weight: e.target.value }))}
 						placeholder="2.5KG"
 					/>
@@ -205,7 +223,8 @@ export default function ProfileEditor() {
 					<button
 						type="button"
 						onClick={addStep}
-						className="inline-flex items-center gap-2 rounded-full border border-theme-border px-4 py-1.5 text-sm uppercase tracking-[0.15em] text-theme-foreground transition-colors hover:border-theme-accent"
+						disabled={form.steps.length >= LIMITS.maxSteps}
+						className="inline-flex items-center gap-2 rounded-full border border-theme-border px-4 py-1.5 text-sm uppercase tracking-[0.15em] text-theme-foreground transition-colors hover:border-theme-accent disabled:opacity-40"
 					>
 						<PlusIcon className="h-4 w-4" />
 						Add Step
@@ -237,7 +256,9 @@ export default function ProfileEditor() {
 									<div>
 										<input
 											type="number"
-											min={1}
+											min={LIMITS.stepMinSec}
+											max={LIMITS.stepMaxSec}
+											step={1}
 											className={cellClass}
 											value={s.duration_sec}
 											onChange={(e) => patchStep(i, { duration_sec: Number(e.target.value) })}
@@ -251,6 +272,8 @@ export default function ProfileEditor() {
 
 									<input
 										type="number"
+										min={LIMITS.rorMin}
+										max={LIMITS.rorMax}
 										className={cellClass}
 										value={s.ror}
 										onChange={(e) => {
@@ -261,6 +284,8 @@ export default function ProfileEditor() {
 
 									<input
 										type="number"
+										min={LIMITS.rorMin}
+										max={LIMITS.rorMax}
 										disabled={s.mode === 'hold'}
 										className={`${cellClass} disabled:opacity-40`}
 										value={s.ror_end}
@@ -269,8 +294,8 @@ export default function ProfileEditor() {
 
 									<input
 										type="number"
-										min={0}
-										max={100}
+										min={LIMITS.fanMin}
+										max={LIMITS.fanMax}
 										className={cellClass}
 										value={s.fan_speed}
 										onChange={(e) => patchStep(i, { fan_speed: Number(e.target.value) })}
@@ -278,7 +303,8 @@ export default function ProfileEditor() {
 
 									<input
 										type="number"
-										min={0}
+										min={LIMITS.drumMin}
+										max={LIMITS.drumMax}
 										className={cellClass}
 										value={s.drum_rpm}
 										onChange={(e) => patchStep(i, { drum_rpm: Number(e.target.value) })}

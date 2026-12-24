@@ -3,25 +3,36 @@ services:
     build:
       context: ./roasterd
     container_name: roaster-go
-    # published on all interfaces so the backend can also be hit directly from
-    # the LAN; the frontend itself reaches it over the compose network below.
+    # published on the host's loopback only, for local debugging (curl
+    # localhost:8081/status). LAN devices never talk to it directly: the
+    # frontend reaches it over the compose network below and proxies /api.
     # host 8081, not 8080: the PZY storefront's api publishes 8080 on the same
     # machine, and two projects can't share a host port. Nothing depends on the
-    # host-side number -- the frontend proxies over the compose network.
+    # host-side number.
     ports:
-      - "8081:8080"
-    volumes:
-      - ./roasterd:/app
+      - "127.0.0.1:8081:8080"
     environment:
-      # fulfillment sync (docs/SYNC.md). all three are empty unless set in .env,
-      # and with no credentials the /sync routes are never registered.
+      # fulfillment sync (docs/SYNC.md). all empty unless set in .env, and with
+      # no credentials the /sync routes are never registered.
       - SYNC_AUTH_TOKEN=${SYNC_AUTH_TOKEN:-}
       - SYNC_SIGNING_SECRET=${SYNC_SIGNING_SECRET:-}
       - SYNC_PEER_URL=${SYNC_PEER_URL:-}
+      - SYNC_ALLOW_INSECURE=${SYNC_ALLOW_INSECURE:-}
+      # control-plane hardening (see .env.example). all optional.
+      - ROASTERD_CONTROL_TOKEN=${ROASTERD_CONTROL_TOKEN:-}
+      - ROASTERD_ALLOWED_ORIGINS=${ROASTERD_ALLOWED_ORIGINS:-}
+      - ROASTERD_ALLOWED_HOSTS=${ROASTERD_ALLOWED_HOSTS:-}
     # lets SYNC_PEER_URL reach a storefront running in its own compose project
     # on this machine, without hardcoding the host's LAN IP.
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # a static binary on distroless as nonroot: it writes nothing to disk and
+    # needs no Linux capabilities.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
     restart: unless-stopped
 
   frontend:
@@ -35,6 +46,10 @@ services:
       # host:container -- the dev server listens on 8000 inside the container.
       # bound to 0.0.0.0 so other devices on the LAN can reach it.
       - "8000:8000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
     depends_on:
       - roaster-go
     restart: unless-stopped

@@ -5,6 +5,18 @@ import (
 	"testing"
 )
 
+// restart stops whatever a previous test left running and starts fresh, since
+// Start refuses to reset a live roast.
+func restart(t *testing.T) Status {
+	t.Helper()
+	Stop()
+	st, err := Start()
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	return st
+}
+
 // tickTo advances the simulation to the given elapsed second.
 func tickTo(sec int) {
 	for Snapshot().ElapsedSeconds < sec {
@@ -19,7 +31,7 @@ func tickTo(sec int) {
 //	step 2: 360-600s  ramp ROR 14 -> 8   fan 60 drum 58
 //	step 3: 600-720s  hold ROR 8         fan 50 drum 55
 func TestProgramExecution(t *testing.T) {
-	Start()
+	restart(t)
 
 	st := Snapshot()
 	if st.ActiveProfile == nil {
@@ -75,7 +87,7 @@ func TestProgramExecution(t *testing.T) {
 // command, a second tap inside that second would work off a stale number and
 // silently drop the operator's adjustment.
 func TestCommandIsVisibleImmediately(t *testing.T) {
-	st := Start()
+	st := restart(t)
 	if st.StepIndex != 0 {
 		t.Errorf("step right after Start = %d, want 0", st.StepIndex)
 	}
@@ -85,16 +97,16 @@ func TestCommandIsVisibleImmediately(t *testing.T) {
 	}
 
 	fan := 30
-	if st := SetOverride(Overrides{FanSpeed: &fan}); st.FanSpeed != 30 {
+	if st, _ := SetOverride(Overrides{FanSpeed: &fan}); st.FanSpeed != 30 {
 		t.Errorf("fan right after override = %d, want 30 reflected immediately", st.FanSpeed)
 	}
-	if st := ClearOverride("fan_speed"); st.FanSpeed != 75 {
+	if st, _ := ClearOverride("fan_speed"); st.FanSpeed != 75 {
 		t.Errorf("fan right after clearing = %d, want 75 back from the profile", st.FanSpeed)
 	}
 }
 
 func TestOverridesBeatTheProfile(t *testing.T) {
-	Start()
+	restart(t)
 	tickTo(30)
 
 	ror, fan := 5.0, 20
@@ -127,25 +139,24 @@ func TestOverridesBeatTheProfile(t *testing.T) {
 
 	// starting a fresh roast must clear any lingering overrides.
 	SetOverride(Overrides{FanSpeed: &fan})
-	Start()
+	restart(t)
 	if ov := Snapshot().Overrides; ov.FanSpeed != nil {
 		t.Error("Start should clear overrides")
 	}
 }
 
-func TestNormalizeClampsAndDerivesDuration(t *testing.T) {
-	p := normalize(Profile{
-		Name:  "Bad Inputs",
-		Steps: []Step{{DurationSec: 90, Mode: "nonsense", ROR: 999, FanSpeed: 250, DrumRPM: -5}},
+func TestNormalizeDerivesDuration(t *testing.T) {
+	p, err := ValidateProfile(Profile{
+		Name:  "  Derived  ",
+		Steps: []Step{{DurationSec: 90, Mode: ModeHold, ROR: 12, ROREnd: 40, FanSpeed: 50, DrumRPM: 50}},
 	})
-	s := p.Steps[0]
-	if s.Mode != ModeHold {
-		t.Errorf("mode = %q, want it coerced to hold", s.Mode)
+	if err != nil {
+		t.Fatalf("valid profile rejected: %v", err)
 	}
-	if s.ROR != 60 || s.FanSpeed != 100 || s.DrumRPM != 0 {
-		t.Errorf("values not clamped: %+v", s)
+	if p.Name != "Derived" {
+		t.Errorf("name = %q, want it trimmed", p.Name)
 	}
-	if s.ROREnd != s.ROR {
+	if s := p.Steps[0]; s.ROREnd != s.ROR {
 		t.Errorf("hold step ROREnd = %v, want it pinned to ROR %v", s.ROREnd, s.ROR)
 	}
 	if p.DurationSec != 90 {

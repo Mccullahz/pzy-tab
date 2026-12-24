@@ -18,7 +18,11 @@ export default function Profiles() {
 
 	const [profiles, setProfiles] = useState<Profile[]>([]);
 	const [activeName, setActiveName] = useState<string | undefined>();
+	// the backend refuses (409) to swap programs mid-roast, so Load is disabled
+	// while one runs rather than letting the operator hit that wall.
+	const [running, setRunning] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [actionError, setActionError] = useState<string | null>(null);
 	const [busy, setBusy] = useState<string | null>(null);
 	const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 	const [marketOpen, setMarketOpen] = useState(false);
@@ -28,6 +32,7 @@ export default function Profiles() {
 			const [ps, st] = await Promise.all([api.getProfiles(url), api.getStatus(url)]);
 			setProfiles(ps);
 			setActiveName(st.active_profile?.name);
+			setRunning(st.running);
 			setError(null);
 		} catch {
 			setError('Could not reach the roaster.');
@@ -40,8 +45,12 @@ export default function Profiles() {
 
 	const load = async (name: string) => {
 		setBusy(name);
+		setActionError(null);
 		try {
 			await api.loadProfile(url, name);
+			await refresh();
+		} catch (e) {
+			setActionError(api.errorMessage(e, 'Could not reach the roaster.'));
 			await refresh();
 		} finally {
 			setBusy(null);
@@ -50,10 +59,14 @@ export default function Profiles() {
 
 	const remove = async (name: string) => {
 		setBusy(name);
+		setActionError(null);
 		try {
 			await api.deleteProfile(url, name);
 			setConfirmDelete(null);
 			await refresh();
+		} catch (e) {
+			setConfirmDelete(null);
+			setActionError(api.errorMessage(e, 'Could not reach the roaster.'));
 		} finally {
 			setBusy(null);
 		}
@@ -89,6 +102,10 @@ export default function Profiles() {
 			</div>
 
 			{error && <p className="text-sm text-theme-accent">{error}</p>}
+			{actionError && <p className="text-sm text-theme-accent">{actionError}</p>}
+			{running && !error && (
+				<p className="text-sm text-theme-muted">A roast is running — profiles can be loaded once it stops.</p>
+			)}
 
 			<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
 				{profiles.map((p) => {
@@ -143,7 +160,7 @@ export default function Profiles() {
 									<button
 										type="button"
 										onClick={() => load(p.name)}
-										disabled={isActive || busy === p.name}
+										disabled={isActive || running || busy === p.name}
 										className="flex-1 rounded-full border border-theme-border px-4 py-2 text-sm uppercase tracking-[0.15em] text-theme-foreground transition-colors hover:border-theme-accent disabled:opacity-50"
 									>
 										{isActive ? 'Loaded' : busy === p.name ? 'Loading…' : 'Load'}

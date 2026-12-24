@@ -11,6 +11,12 @@ import Info from '../components/Info';
 import Options from '../components/Options';
 import RoastConsole from '../components/RoastConsole';
 
+// why the backend stopped a roast on its own (Status.fault).
+const FAULT_TEXT: Record<string, string> = {
+	over_temperature: 'the bean temperature went over the safety limit',
+	max_duration: 'it reached the maximum roast duration',
+};
+
 export default function Control() {
 	const { status, samples, connected, start, stop, load, setOverride, clearOverride } = useRoaster();
 	const { settings } = useSettings();
@@ -34,6 +40,15 @@ export default function Control() {
 						Settings
 					</Link>
 					.
+				</div>
+			)}
+
+			{status?.fault && (
+				<div
+					role="alert"
+					className="rounded-design border-2 border-theme-status-warn bg-theme-status-warn/15 px-4 py-3 text-base font-medium text-theme-foreground"
+				>
+					Roast stopped automatically: {FAULT_TEXT[status.fault] ?? status.fault}.
 				</div>
 			)}
 

@@ -205,6 +205,9 @@ Things the native targets need that the browser doesn't:
   client should get a pairing token, which roasterd checks on every control
   endpoint.
 
+The audit status of these items and the rest of the threat model is in
+[SECURITY.md](./SECURITY.md).
+
 Platform differences live behind small adapters in `app/src/platform/`
 (storage: `localStorage` vs Capacitor Preferences; discovery; keep-awake), so
 feature code never branches on platform.
