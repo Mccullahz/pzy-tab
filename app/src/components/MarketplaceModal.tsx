@@ -49,16 +49,26 @@ export default function MarketplaceModal({ open, onClose, onImported, existingNa
 		setBusy(m.name);
 		setError(null);
 		try {
+			// the catalog is a third party: forward only the Profile fields, built
+			// field by field, so nothing extra from the listing reaches the roaster.
 			await api.saveProfile(settings.backendUrl, {
 				name: m.name,
 				roast_level: m.roast_level,
 				target_weight: m.target_weight,
-				steps: m.steps,
+				steps: m.steps.map((s) => ({
+					duration_sec: s.duration_sec,
+					mode: s.mode,
+					ror: s.ror,
+					ror_end: s.ror_end,
+					fan_speed: s.fan_speed,
+					drum_rpm: s.drum_rpm,
+				})),
 				duration_sec: 0, // derived server-side
 			});
 			onImported();
-		} catch {
-			setError('Failed to import that profile.');
+		} catch (e) {
+			// 400 (out of range) / 409 (active mid-roast, library full): show why.
+			setError(`Couldn’t import “${m.name}”: ${api.errorMessage(e, 'could not reach the roaster.')}`);
 		} finally {
 			setBusy(null);
 		}

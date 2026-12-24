@@ -16,6 +16,21 @@ import (
 // while the poll costs one small request against the store.
 const DefaultReconcileInterval = 30 * time.Second
 
+// maxReconcileBackoff caps the delay between attempts while the peer keeps
+// failing. failures double the delay from the interval up to this cap; the
+// first success resets it.
+const maxReconcileBackoff = 10 * time.Minute
+
+// reconcileDelay is how long to wait before the next pass after `failures`
+// consecutive failed passes (0 = the last pass succeeded).
+func reconcileDelay(interval time.Duration, failures int) time.Duration {
+	d := interval
+	for i := 0; i < failures && d < maxReconcileBackoff; i++ {
+		d *= 2
+	}
+	return min(d, maxReconcileBackoff)
+}
+
 // StartReconcile polls the peer until ctx is done. No-op without a peer URL.
 //
 // The cursor is deliberately NOT persisted across restarts: the event log is
@@ -33,16 +48,19 @@ func (s *Service) StartReconcile(ctx context.Context, interval time.Duration) {
 	go func() {
 		// pull once at startup rather than waiting out the first interval --
 		// a roaster that just booted should show the board immediately.
-		s.reconcileOnce(ctx)
-
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		failures := 0
 		for {
+			if s.reconcileOnce(ctx) {
+				failures = 0
+			} else {
+				failures++
+			}
+			timer := time.NewTimer(reconcileDelay(interval, failures))
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return
-			case <-ticker.C:
-				s.reconcileOnce(ctx)
+			case <-timer.C:
 			}
 		}
 	}()
@@ -50,8 +68,8 @@ func (s *Service) StartReconcile(ctx context.Context, interval time.Duration) {
 
 // reconcileOnce drains the feed from the current cursor. Pages until the peer
 // says there's no more, so a long backlog catches up in one pass instead of one
-// page per tick.
-func (s *Service) reconcileOnce(ctx context.Context) {
+// page per tick. Reports whether the pass completed without error.
+func (s *Service) reconcileOnce(ctx context.Context) bool {
 	const maxPages = 100 // bounds a single pass; the next tick resumes
 
 	for range maxPages {
@@ -64,7 +82,7 @@ func (s *Service) reconcileOnce(ctx context.Context) {
 			// transient by assumption: the peer may be down or restarting.
 			// we keep the cursor and try again on the next tick.
 			log.Printf("sync: reconcile from cursor %d failed: %v", cursor, err)
-			return
+			return false
 		}
 
 		s.mu.Lock()
@@ -77,8 +95,9 @@ func (s *Service) reconcileOnce(ctx context.Context) {
 		s.mu.Unlock()
 
 		if !hasMore || next <= cursor {
-			return
+			return true
 		}
 	}
 	log.Printf("sync: reconcile hit the page limit; resuming on the next tick")
+	return true
 }

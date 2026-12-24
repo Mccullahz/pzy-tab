@@ -11,6 +11,7 @@ import type { CSSProperties } from 'react';
 import { Outlet } from 'react-router-dom';
 import { useRoaster } from '../hooks/useRoaster';
 import NavBar from './NavBar';
+import BackendBadge from './BackendBadge';
 import TabBar from './TabBar';
 import RunningBar from './RunningBar';
 import StatusToasts from './StatusToasts';
@@ -26,6 +27,7 @@ export default function Layout() {
 		>
 			<div className="order-1">
 				<NavBar />
+				<BackendBadge />
 			</div>
 			<div className="order-4 landscape:order-2">
 				<RunningBar />

@@ -16,8 +16,9 @@ const pillBtn =
 	'inline-flex min-h-[3rem] items-center justify-center gap-2 rounded-full border border-theme-border px-5 py-2 text-sm uppercase tracking-[0.15em] transition-colors active:bg-theme-foreground/10 disabled:opacity-50 disabled:active:bg-transparent';
 
 function describe(e: unknown, conflict: string): string {
+	// 409 = refused because a roast is running; give the operator the fix, not the code.
+	if (e instanceof api.ApiError) return e.status === 409 ? conflict : e.message;
 	const msg = e instanceof Error ? e.message : '';
-	if (/\b409\b/.test(msg)) return conflict;
 	if (/timed out/i.test(msg) || (e instanceof Error && (e.name === 'AbortError' || e.name === 'TimeoutError')))
 		return 'The roaster did not respond in time.';
 	if (e instanceof TypeError) return 'Could not reach the roaster.';
@@ -72,6 +73,7 @@ export default function Profiles() {
 				name,
 				message: `Could not load: ${describe(e, 'stop the roast to change program.')}`,
 			});
+			await refresh();
 		} finally {
 			setBusy(null);
 		}
@@ -124,7 +126,6 @@ export default function Profiles() {
 			</div>
 
 			{error && <p className="text-sm text-theme-accent">{error}</p>}
-
 			{running && (
 				<p className="text-sm text-theme-muted">
 					A roast is running. Stop the roast to change program or delete the one in use.

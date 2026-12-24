@@ -1,13 +1,21 @@
 // roasterd: the roaster control daemon (port 8080). the apps (kiosk tablet, web, mobile) are its clients.
 // exposes the roast control + profile endpoints and a live /status snapshot,
 // backed by an in-memory session that a background ticker advances once a second.
+//
+// every browser-facing route sits behind api.Guard (host/origin allowlists,
+// JSON-only + size-capped bodies, optional control token). the /sync/* peer
+// surface bypasses the guard and carries its own bearer + HMAC auth.
 package main
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"flag"
+	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/mccullahz/pzy-tab/roasterd/internal/api"
@@ -15,60 +23,71 @@ import (
 	"github.com/mccullahz/pzy-tab/roasterd/internal/sync"
 )
 
-// withCORS allows the frontend (served from a different port in dev/kiosk) to
-// call these endpoints directly from the browser.
-func withCORS(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		next(w, r)
-	}
-}
+const shutdownTimeout = 10 * time.Second
 
 func main() {
-	fmt.Println("Backend running...")
+	healthcheck := flag.Bool("healthcheck", false, "probe http://127.0.0.1:$PORT/health and exit 0 if healthy, 1 otherwise")
+	flag.Parse()
 
-	// advance the roast simulation once per second.
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+
+	// used as the container HEALTHCHECK in the distroless image (no curl).
+	if *healthcheck {
+		os.Exit(runHealthcheck(port))
+	}
+
+	guardCfg, err := api.GuardConfigFromEnv()
+	if err != nil {
+		log.Fatalf("roasterd: %v", err)
+	}
+	if guardCfg.ControlToken == "" {
+		log.Print("roasterd: WARNING: ROASTERD_CONTROL_TOKEN is not set; control endpoints (start/stop roast, profiles, overrides) are unauthenticated to anyone on this network")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// advance the roast simulation once per second until shutdown.
+	tickDone := make(chan struct{})
 	go func() {
+		defer close(tickDone)
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
-		for range ticker.C {
-			data.Tick()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				data.Tick()
+			}
 		}
 	}()
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/health", withCORS(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("ok"))
-	}))
-	mux.HandleFunc("/mock", withCORS(api.MockDataHandler))
-	mux.HandleFunc("/status", withCORS(api.StatusHandler))
-	mux.HandleFunc("/start-roast", withCORS(api.StartRoastHandler))
-	mux.HandleFunc("/stop-roast", withCORS(api.StopRoastHandler))
-	mux.HandleFunc("/profiles", withCORS(api.ProfilesHandler))
-	mux.HandleFunc("/load-profile", withCORS(api.LoadProfileHandler))
-	mux.HandleFunc("/override", withCORS(api.OverrideHandler))
-	mux.HandleFunc("/marketplace", withCORS(api.MarketplaceHandler))
 
 	// fulfillment sync is opt-in: without configured credentials the /sync
 	// routes are never registered and no outbound calls happen (docs/SYNC.md).
+	// a misconfiguration fails closed: sync stays off and we say why.
 	syncEnabled := false
-	if cfg := sync.LoadConfig(); cfg.Enabled() {
+	switch cfg, err := sync.LoadConfig(); {
+	case err != nil:
+		log.Printf("fulfillment sync: disabled: %v", err)
+	case !cfg.Enabled():
+		log.Print("fulfillment sync: disabled (no credentials configured)")
+	default:
 		syncEnabled = true
 		svc := sync.NewService(cfg)
 
-		// peer-facing ingest + changes feed. deliberately not wrapped in
-		// withCORS -- service-to-service only, never called from the browser
-		// (contract §9).
+		// peer-facing ingest + changes feed. service-to-service only, never
+		// called from the browser (contract §9); the guard passes it through.
 		svc.Register(mux)
 
-		// tablet-facing order board. browser-facing, so it does get CORS.
-		svc.RegisterBrowser(mux, withCORS)
+		// tablet-facing order board: behind the guard like every other
+		// browser route.
+		svc.RegisterBrowser(mux)
 
 		// roast-floor actions become fulfillment events. the data package
 		// doesn't know sync exists; it just announces and we translate.
@@ -79,23 +98,61 @@ func main() {
 		// pull the peer's feed on a timer. this is how orders reach the board:
 		// without it a roaster only ever learns what it was pushed, and the
 		// backfill the contract calls for (§6.3) has nothing to trigger it.
-		svc.StartReconcile(context.Background(), sync.DefaultReconcileInterval)
+		svc.StartReconcile(ctx, sync.DefaultReconcileInterval)
 
-		fmt.Println("fulfillment sync: enabled")
-	} else {
-		fmt.Println("fulfillment sync: disabled (no credentials configured)")
+		log.Print("fulfillment sync: enabled")
 	}
 
-	// lets the tablet know whether to show the order queue at all. always
-	// registered: a standalone install answers honestly rather than 404ing.
-	mux.HandleFunc("/capabilities", withCORS(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"sync_enabled":%t}`, syncEnabled)
-	}))
+	api.Register(mux, syncEnabled)
 
-	addr := ":8080"
-	if p := os.Getenv("PORT"); p != "" {
-		addr = ":" + p
+	srv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           api.Guard(guardCfg, mux),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 	}
-	http.ListenAndServe(addr, mux)
+
+	serveErr := make(chan error, 1)
+	go func() {
+		log.Printf("roasterd: listening on %s", srv.Addr)
+		serveErr <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-serveErr:
+		if !errors.Is(err, http.ErrServerClosed) {
+			data.Stop()
+			log.Fatalf("roasterd: server failed: %v", err)
+		}
+	case <-ctx.Done():
+		log.Print("roasterd: shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("roasterd: shutdown: %v", err)
+		}
+		cancel()
+	}
+
+	// heater off before exit, whatever state the roast was in.
+	stop()
+	<-tickDone
+	data.Stop()
+	log.Print("roasterd: roast stopped, exiting")
+}
+
+// runHealthcheck GETs the local /health endpoint and returns the exit code.
+func runHealthcheck(port string) int {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:" + port + "/health")
+	if err != nil {
+		return 1
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
 }

@@ -13,22 +13,24 @@ import * as api from '../lib/api';
 import type { Step, StepMode } from '../lib/api';
 import { useSettings } from '../lib/settings';
 import { useRoaster } from '../hooks/useRoaster';
-import { DEFAULT_STEPS, newStep, totalDuration, predictedFinalTemp } from '../lib/profile';
+import { DEFAULT_STEPS, LIMITS as ENVELOPE, newStep, totalDuration, predictedFinalTemp } from '../lib/profile';
 import { formatClock, formatTemp } from '../lib/format';
 import ProfilePlanChart from '../components/ProfilePlanChart';
 import Modal from '../components/Modal';
 import { PlusIcon, TrashIcon } from '../components/icons';
 
-// mirrors the backend envelope (roasterd/internal/data/validate.go).
+// the editor's view of the backend envelope. values come from lib/profile's
+// LIMITS (which mirrors roasterd/internal/data/validate.go), reshaped as ranges
+// for per-field validation.
 const LIMITS = {
-	name: 64,
-	label: 32,
-	steps: 32,
-	duration: [1, 1800],
-	program: 1800,
-	ror: [-50, 60],
-	fan: [20, 100],
-	drum: [20, 200],
+	name: ENVELOPE.nameMax,
+	label: ENVELOPE.textMax,
+	steps: ENVELOPE.maxSteps,
+	duration: [ENVELOPE.stepMinSec, ENVELOPE.stepMaxSec],
+	program: ENVELOPE.totalMaxSec,
+	ror: [ENVELOPE.rorMin, ENVELOPE.rorMax],
+	fan: [ENVELOPE.fanMin, ENVELOPE.fanMax],
+	drum: [ENVELOPE.drumMin, ENVELOPE.drumMax],
 } as const;
 
 const inputClass =
@@ -117,8 +119,9 @@ function snapshot(f: Form): string {
 }
 
 function describe(e: unknown, conflict: string): string {
+	// 409 = refused because a roast is running; give the operator the fix, not the code.
+	if (e instanceof api.ApiError) return e.status === 409 ? conflict : e.message;
 	const msg = e instanceof Error ? e.message : '';
-	if (/\b409\b/.test(msg)) return conflict;
 	if (/timed out/i.test(msg) || (e instanceof Error && (e.name === 'AbortError' || e.name === 'TimeoutError')))
 		return 'The roaster did not respond in time.';
 	if (e instanceof TypeError) return 'Could not reach the roaster.';

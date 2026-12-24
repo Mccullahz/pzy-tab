@@ -18,7 +18,10 @@ import { CheckIcon } from './icons';
 const inputClass =
 	'h-touch w-full rounded-design border border-theme-border bg-theme-page/40 px-3 text-base text-theme-foreground outline-none transition-colors focus:border-theme-accent';
 
+// the backend's own reason for a refusal (ApiError), else the fallback with
+// whatever the network layer said (timeout, unreachable).
 function message(err: unknown, fallback: string): string {
+	if (err instanceof api.ApiError) return err.message;
 	return err instanceof Error && err.message ? `${fallback} (${err.message})` : fallback;
 }
 
@@ -291,6 +294,7 @@ export function SaveProfileModal({ open, onClose, activeProfile, onSaved }: Save
 					<input
 						className={inputClass}
 						value={form.name}
+						maxLength={64}
 						onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
 						placeholder="e.g. Colombia Huila"
 						autoFocus
@@ -303,6 +307,7 @@ export function SaveProfileModal({ open, onClose, activeProfile, onSaved }: Save
 						<input
 							className={inputClass}
 							value={form.roast_level}
+							maxLength={32}
 							onChange={(e) => setForm((f) => ({ ...f, roast_level: e.target.value }))}
 							placeholder="AG:70-75"
 						/>
@@ -312,6 +317,7 @@ export function SaveProfileModal({ open, onClose, activeProfile, onSaved }: Save
 						<input
 							className={inputClass}
 							value={form.target_weight}
+							maxLength={32}
 							onChange={(e) => setForm((f) => ({ ...f, target_weight: e.target.value }))}
 							placeholder="2.5KG"
 						/>

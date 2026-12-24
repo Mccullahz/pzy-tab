@@ -98,9 +98,13 @@ export default function Orders() {
 		setActionError(null);
 		try {
 			applyBoard(await api.selectOrder(url, orderId));
-		} catch {
-			setActionError(`Could not claim ${orderId}. It may have moved on; the board has been refreshed.`);
+		} catch (e) {
 			await refresh();
+			setActionError(
+				e instanceof api.ApiError && e.status === 401
+					? e.message
+					: `Could not claim ${orderId}. It may have moved on; the board has been refreshed.`,
+			);
 		} finally {
 			setBusy(null);
 		}
@@ -112,8 +116,10 @@ export default function Orders() {
 		setActionError(null);
 		try {
 			applyBoard(await api.selectOrder(url, ''));
-		} catch {
-			setActionError(`Could not release ${activeId}. Check the connection and try again.`);
+		} catch (e) {
+			setActionError(
+				api.errorMessage(e, `Could not release ${activeId}. Check the connection and try again.`),
+			);
 			await refresh();
 		} finally {
 			setBusy(null);

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 )
 
 type Service struct {
@@ -22,6 +23,31 @@ type Service struct {
 	mu          sync.Mutex
 	activeOrder string
 	cursor      int64
+
+	// rejected counts inbound events refused before application: claimed a
+	// source other than the store, or failed validation (validate.go).
+	rejected atomic.Int64
+}
+
+// RejectedEvents is how many inbound events were refused before application.
+func (s *Service) RejectedEvents() int64 { return s.rejected.Load() }
+
+// admit decides whether an inbound event from the peer may be applied. the peer
+// is the store: it may only deliver events it originated (§3), so anything
+// claiming another source -- in particular our own "pzy-tab" -- is refused
+// rather than trusted on its say-so. how is how it arrived, for the log.
+func (s *Service) admit(e *Event, how string) bool {
+	if err := validateEvent(e); err != nil {
+		s.rejected.Add(1)
+		log.Printf("sync: rejected %s event %q: %v", how, clip(e.EventID), err)
+		return false
+	}
+	if e.Source != SourceStore {
+		s.rejected.Add(1)
+		log.Printf("sync: rejected %s event %q: source %q is not %q", how, clip(e.EventID), clip(e.Source), SourceStore)
+		return false
+	}
+	return true
 }
 
 func NewService(cfg Config) *Service {
@@ -61,11 +87,25 @@ func (s *Service) handleIngest(w http.ResponseWriter, r *http.Request) {
 		batch.Events = []Event{single}
 	}
 
+	if len(batch.Events) > maxBatchEvents {
+		http.Error(w, "too many events in batch", http.StatusRequestEntityTooLarge)
+		return
+	}
+
 	results := make([]ingestResult, 0, len(batch.Events))
 	for _, e := range batch.Events {
+		if !s.admit(&e, "pushed") {
+			// generic answer: the peer learns the event was not applied, not why.
+			id := e.EventID
+			if !validID(id, maxEventIDLen) {
+				id = ""
+			}
+			results = append(results, ingestResult{EventID: id, Outcome: OutcomeIgnored})
+			continue
+		}
 		outcome, order := s.Log.Apply(e)
 		if outcome == OutcomeIgnored {
-			log.Printf("sync: ignored event %s (type=%s order=%s)", e.EventID, e.Type, e.OrderID)
+			log.Printf("sync: ignored event %q (type=%q order=%q)", e.EventID, clip(e.Type), e.OrderID)
 		}
 		results = append(results, ingestResult{EventID: e.EventID, Outcome: outcome, Order: order})
 	}
@@ -75,10 +115,24 @@ func (s *Service) handleIngest(w http.ResponseWriter, r *http.Request) {
 
 // handleChanges serves the pull/reconcile feed (§6.1).
 func (s *Service) handleChanges(w http.ResponseWriter, r *http.Request) {
-	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
-	limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
-	if err != nil || limit <= 0 || limit > 500 {
-		limit = 100
+	q := r.URL.Query()
+	var since int64
+	if v := q.Get("since"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			http.Error(w, "invalid since", http.StatusBadRequest)
+			return
+		}
+		since = n
+	}
+	limit := defQueryLimit
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			http.Error(w, "invalid limit", http.StatusBadRequest)
+			return
+		}
+		limit = min(n, maxQueryLimit)
 	}
 
 	events, next, hasMore := s.Log.Changes(since, limit)

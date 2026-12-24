@@ -1,6 +1,12 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
+// self-hosted fonts (no Google Fonts / CDN): the kiosk runs offline on a LAN.
+// Inter: wght axis (Google served 400-600). Newsreader: wght + opsz axes, upright
+// and italic, matching the old `ital,opsz,wght@...6..72` request.
+import '@fontsource-variable/inter/wght.css';
+import '@fontsource-variable/newsreader/opsz.css';
+import '@fontsource-variable/newsreader/opsz-italic.css';
 import './index.css';
 import App from './App.tsx';
 
