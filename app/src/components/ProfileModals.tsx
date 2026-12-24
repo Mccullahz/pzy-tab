@@ -1,5 +1,9 @@
 // load + save profile modals. both fetch the current profile list from the
 // backend when opened so they always reflect what's stored.
+//
+// state that should reset "when the modal opens" is reset on the closed->open
+// transition only (tracked during render), never on every poll -- otherwise the
+// one-second /status feed would wipe the Save form while the operator types.
 
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -12,7 +16,11 @@ import { DEFAULT_STEPS, totalDuration } from '../lib/profile';
 import { CheckIcon } from './icons';
 
 const inputClass =
-	'w-full rounded-design border border-theme-border bg-theme-page/40 px-3 py-2 text-theme-foreground outline-none transition-colors focus:border-theme-accent';
+	'h-touch w-full rounded-design border border-theme-border bg-theme-page/40 px-3 text-base text-theme-foreground outline-none transition-colors focus:border-theme-accent';
+
+function message(err: unknown, fallback: string): string {
+	return err instanceof Error && err.message ? `${fallback} (${err.message})` : fallback;
+}
 
 // --- Load ------------------------------------------------------------------
 
@@ -21,52 +29,87 @@ type LoadProps = {
 	onClose: () => void;
 	onLoad: (name: string) => Promise<void> | void;
 	activeName?: string;
+	// a running roast's program can't be swapped out from under the heater.
+	running?: boolean;
 };
 
-export function LoadProfileModal({ open, onClose, onLoad, activeName }: LoadProps) {
+export function LoadProfileModal({ open, onClose, onLoad, activeName, running = false }: LoadProps) {
 	const { settings } = useSettings();
-	const [profiles, setProfiles] = useState<Profile[]>([]);
+	// null = still fetching; [] = fetched, nothing saved.
+	const [profiles, setProfiles] = useState<Profile[] | null>(null);
 	const [busy, setBusy] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [wasOpen, setWasOpen] = useState(open);
+
+	if (open !== wasOpen) {
+		setWasOpen(open);
+		if (open) {
+			setProfiles(null);
+			setError(null);
+		}
+	}
 
 	useEffect(() => {
 		if (!open) return;
-		setError(null);
-		api.getProfiles(settings.backendUrl).then(setProfiles).catch(() => setError('Could not reach the roaster.'));
+		let alive = true;
+		api
+			.getProfiles(settings.backendUrl)
+			.then((p) => alive && setProfiles(p))
+			.catch((err) => {
+				if (!alive) return;
+				setProfiles([]);
+				setError(message(err, 'Could not reach the roaster.'));
+			});
+		return () => {
+			alive = false;
+		};
 	}, [open, settings.backendUrl]);
 
 	const choose = async (name: string) => {
+		if (running) return;
 		setBusy(name);
 		setError(null);
 		try {
 			await onLoad(name);
 			onClose();
-		} catch {
-			setError('Failed to load that profile.');
+		} catch (err) {
+			setError(message(err, 'Failed to load that profile.'));
 		} finally {
 			setBusy(null);
 		}
 	};
 
+	const locked = running || busy !== null;
+
 	return (
 		<Modal open={open} onClose={onClose} title="Load Profile">
-			{error && <p className="mb-3 text-sm text-theme-accent">{error}</p>}
-			<div className="flex max-h-[60vh] flex-col gap-2 overflow-y-auto">
-				{profiles.length === 0 && !error && (
+			{running && (
+				<p className="mb-3 rounded-design border border-theme-border bg-theme-page/40 px-4 py-3 text-sm text-theme-foreground">
+					Stop the roast to change program.
+				</p>
+			)}
+			{error && <p className="mb-3 text-sm text-theme-stop">{error}</p>}
+			<div className="flex flex-col gap-3">
+				{profiles === null && (
+					<p className="py-8 text-center text-sm text-theme-muted" role="status">
+						Loading profiles…
+					</p>
+				)}
+				{profiles?.length === 0 && !error && (
 					<p className="py-8 text-center text-sm text-theme-muted">No saved profiles yet.</p>
 				)}
-				{profiles.map((p) => {
+				{profiles?.map((p) => {
 					const isActive = p.name === activeName;
 					return (
 						<button
 							key={p.name}
 							type="button"
-							disabled={busy !== null}
+							disabled={locked}
 							onClick={() => choose(p.name)}
 							className={[
-								'flex items-center justify-between gap-4 rounded-design border px-4 py-3 text-left transition-all',
+								'flex min-h-[4.5rem] items-center justify-between gap-4 rounded-design border px-4 py-3 text-left transition-all active:scale-[0.99] active:bg-theme-page/40',
 								isActive ? 'border-theme-accent bg-theme-page/40' : 'border-theme-border hover:border-theme-accent',
-								busy !== null ? 'opacity-60' : '',
+								locked ? 'opacity-50' : '',
 							].join(' ')}
 						>
 							<div>
@@ -76,7 +119,11 @@ export function LoadProfileModal({ open, onClose, onLoad, activeName }: LoadProp
 									{p.steps?.length ?? 0} steps
 								</div>
 							</div>
-							{isActive && <CheckIcon className="h-5 w-5 shrink-0 text-theme-accent" />}
+							{busy === p.name ? (
+								<span className="shrink-0 text-sm text-theme-muted">Loading…</span>
+							) : (
+								isActive && <CheckIcon className="h-5 w-5 shrink-0 text-theme-accent" />
+							)}
 						</button>
 					);
 				})}
@@ -104,24 +151,42 @@ export function SaveProfileModal({ open, onClose, activeProfile, onSaved }: Save
 	const [form, setForm] = useState<FormState>(EMPTY);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [wasOpen, setWasOpen] = useState(false);
 
 	// the program being saved: whatever the roaster is currently set to run.
 	const steps = activeProfile?.steps?.length ? activeProfile.steps : DEFAULT_STEPS;
 
+	// seed the form once per opening. activeProfile is a fresh object on every
+	// poll, so it must not be a reset trigger.
+	if (open !== wasOpen) {
+		setWasOpen(open);
+		if (open) {
+			setError(null);
+			setForm(
+				activeProfile
+					? {
+							name: activeProfile.name,
+							roast_level: activeProfile.roast_level,
+							target_weight: activeProfile.target_weight,
+						}
+					: EMPTY,
+			);
+		}
+	}
+
 	useEffect(() => {
 		if (!open) return;
-		setError(null);
-		api.getProfiles(settings.backendUrl).then(setProfiles).catch(() => setProfiles([]));
-		setForm(
-			activeProfile
-				? {
-						name: activeProfile.name,
-						roast_level: activeProfile.roast_level,
-						target_weight: activeProfile.target_weight,
-					}
-				: EMPTY,
-		);
-	}, [open, activeProfile, settings.backendUrl]);
+		let alive = true;
+		api
+			.getProfiles(settings.backendUrl)
+			.then((p) => alive && setProfiles(p))
+			.catch(() => alive && setProfiles([]));
+		return () => {
+			alive = false;
+		};
+	}, [open, settings.backendUrl]);
+
+	const editTo = activeProfile ? `/profiles/${encodeURIComponent(activeProfile.name)}/edit` : '/profiles/new';
 
 	const trimmedName = form.name.trim();
 	const willOverwrite = profiles.some((p) => p.name === trimmedName);
@@ -141,23 +206,59 @@ export function SaveProfileModal({ open, onClose, activeProfile, onSaved }: Save
 			});
 			onSaved?.();
 			onClose();
-		} catch {
-			setError('Failed to save the profile.');
+		} catch (err) {
+			setError(message(err, 'Failed to save the profile.'));
 		} finally {
 			setBusy(false);
 		}
 	};
 
 	return (
-		<Modal open={open} onClose={onClose} title="Save Profile">
-			<form onSubmit={submit} className="flex flex-col gap-4">
-				{/* what's actually being saved -- the program, not just the label. */}
-				<div className="rounded-design border border-theme-border bg-theme-page/40 px-4 py-3 text-sm">
-					<span className="text-theme-muted">Saving the active program: </span>
-					<span className="text-theme-foreground">
-						{steps.length} steps • {formatDuration(totalDuration(steps))}
+		<Modal
+			open={open}
+			onClose={onClose}
+			title="Save Profile"
+			dismissOnBackdrop={false}
+			footer={
+				<div className="flex flex-wrap items-center justify-between gap-3">
+					<span className="text-sm text-theme-muted">
+						{willOverwrite ? `Overwrites "${trimmedName}".` : 'Saved as a new profile.'}
 					</span>
-					<Link to="/profiles" onClick={onClose} className="ml-2 text-theme-accent hover:underline">
+					<div className="ml-auto flex gap-3">
+						<button
+							type="button"
+							onClick={onClose}
+							className="h-touch rounded-full border border-theme-border px-5 text-sm uppercase tracking-[0.15em] text-theme-muted transition-colors hover:text-theme-foreground active:bg-theme-subtle"
+						>
+							Cancel
+						</button>
+						<button
+							type="submit"
+							form="save-profile-form"
+							disabled={busy || !trimmedName}
+							className="h-touch rounded-full bg-theme-accent px-6 text-sm uppercase tracking-[0.15em] text-theme-accent-fg transition-transform active:scale-[0.97] disabled:opacity-50"
+						>
+							{busy ? 'Saving…' : 'Save'}
+						</button>
+					</div>
+				</div>
+			}
+		>
+			<form id="save-profile-form" onSubmit={submit} className="flex flex-col gap-4">
+				{/* what's actually being saved -- the program, not just the label. */}
+				<div className="flex flex-wrap items-center justify-between gap-x-2 rounded-design border border-theme-border bg-theme-page/40 py-1 pl-4 pr-1 text-sm">
+					{/* wraps under the summary on a phone; the link's padding then lines up with the text */}
+					<span>
+						<span className="text-theme-muted">Saving the active program: </span>
+						<span className="text-theme-foreground">
+							{steps.length} steps • {formatDuration(totalDuration(steps))}
+						</span>
+					</span>
+					<Link
+						to={editTo}
+						onClick={onClose}
+						className="-ml-3 inline-flex h-touch items-center rounded-full px-3 text-theme-accent active:bg-theme-accent/10 sm:ml-0"
+					>
 						Edit steps
 					</Link>
 				</div>
@@ -165,13 +266,18 @@ export function SaveProfileModal({ open, onClose, activeProfile, onSaved }: Save
 				{profiles.length > 0 && (
 					<div>
 						<div className="mb-2 text-xs uppercase tracking-[0.15em] text-theme-muted">Overwrite existing</div>
-						<div className="flex flex-wrap gap-2">
+						<div className="flex flex-wrap gap-3">
 							{profiles.map((p) => (
 								<button
 									key={p.name}
 									type="button"
 									onClick={() => setForm((f) => ({ ...f, name: p.name }))}
-									className="rounded-full border border-theme-border px-3 py-1 text-sm text-theme-muted transition-colors hover:border-theme-accent hover:text-theme-foreground"
+									className={[
+										'h-touch rounded-full border px-4 text-sm transition-colors active:bg-theme-subtle',
+										p.name === trimmedName
+											? 'border-theme-accent text-theme-foreground'
+											: 'border-theme-border text-theme-muted hover:border-theme-accent hover:text-theme-foreground',
+									].join(' ')}
 								>
 									{p.name}
 								</button>
@@ -212,29 +318,7 @@ export function SaveProfileModal({ open, onClose, activeProfile, onSaved }: Save
 					</label>
 				</div>
 
-				{error && <p className="text-sm text-theme-accent">{error}</p>}
-
-				<div className="flex items-center justify-between gap-4 pt-2">
-					<span className="text-sm text-theme-muted">
-						{willOverwrite ? `Overwrites "${trimmedName}".` : 'Saved as a new profile.'}
-					</span>
-					<div className="flex gap-2">
-						<button
-							type="button"
-							onClick={onClose}
-							className="rounded-full border border-theme-border px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-muted transition-colors hover:text-theme-foreground"
-						>
-							Cancel
-						</button>
-						<button
-							type="submit"
-							disabled={busy || !trimmedName}
-							className="rounded-full bg-theme-accent px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-accent-fg transition-transform hover:scale-[1.02] disabled:opacity-50"
-						>
-							{busy ? 'Saving…' : 'Save'}
-						</button>
-					</div>
-				</div>
+				{error && <p className="text-sm text-theme-stop">{error}</p>}
 			</form>
 		</Modal>
 	);

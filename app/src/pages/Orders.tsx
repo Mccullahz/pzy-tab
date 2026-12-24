@@ -3,7 +3,7 @@
 // this board is read _mostly_ by design. the store owns order existence and everything after roasted (shipping, cancellation); the only thing the roaster originates here is which order it's working.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import * as api from '../lib/api';
 import type { Order } from '../lib/api';
 import { useSettings } from '../lib/settings';
@@ -26,6 +26,19 @@ import { CheckIcon, FilterIcon, SortAscIcon, SortDescIcon } from '../components/
 
 const POLL_MS = 5000;
 
+// the status filter lives in the URL (?hide=shipped,delivered) so it survives
+// navigating away and reloading the kiosk. no param means the default set; an
+// empty one means nothing is hidden.
+function parseHidden(raw: string | null): string[] {
+	if (raw === null) return DEFAULT_HIDDEN;
+	return raw.split(',').filter((s) => FILTERABLE_STATUSES.includes(s));
+}
+
+const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+
+const pillBtn =
+	'inline-flex min-h-[3rem] items-center justify-center gap-2 rounded-full border px-5 py-2 text-sm uppercase tracking-[0.15em] transition-colors active:bg-theme-foreground/10 disabled:opacity-50 disabled:active:bg-transparent';
+
 export default function Orders() {
 	const { settings } = useSettings();
 	const navigate = useNavigate();
@@ -33,25 +46,45 @@ export default function Orders() {
 
 	const [orders, setOrders] = useState<Order[]>([]);
 	const [activeId, setActiveId] = useState('');
+	const [loaded, setLoaded] = useState(false);
+	// `error` tracks the poll and clears itself when the roaster answers again; `actionError` is the outcome of something the operator did, and stays until dismissed or the next action.
 	const [error, setError] = useState<string | null>(null);
+	const [actionError, setActionError] = useState<string | null>(null);
 	const [busy, setBusy] = useState<string | null>(null);
+	const [confirmRelease, setConfirmRelease] = useState(false);
 
 	// board controls. `hidden` is the set of statuses filtered OUT, so the default (ship-and-beyond) needs no special casing on first render.
-	const [hidden, setHidden] = useState<string[]>(DEFAULT_HIDDEN);
+	const [params, setParams] = useSearchParams();
+	const hidden = useMemo(() => parseHidden(params.get('hide')), [params]);
+	const setHidden = (next: string[]) =>
+		setParams(
+			(prev) => {
+				const p = new URLSearchParams(prev);
+				if (sameSet(next, DEFAULT_HIDDEN)) p.delete('hide');
+				else p.set('hide', next.join(','));
+				return p;
+			},
+			{ replace: true },
+		);
 	const [sortField, setSortField] = useState<SortField>('status');
 	const [sortDir, setSortDir] = useState<SortDir>('asc');
 	const [filterOpen, setFilterOpen] = useState(false);
 
+	const applyBoard = useCallback((board: api.OrderBoard) => {
+		setOrders(board?.orders ?? []);
+		setActiveId(board?.active_order_id ?? '');
+	}, []);
+
 	const refresh = useCallback(async () => {
 		try {
-			const board = await api.getOrders(url);
-			setOrders(board.orders);
-			setActiveId(board.active_order_id);
+			applyBoard(await api.getOrders(url));
 			setError(null);
 		} catch {
 			setError('Could not reach the roaster.');
+		} finally {
+			setLoaded(true);
 		}
-	}, [url]);
+	}, [url, applyBoard]);
 
 	// the store pushes on its own schedule, so poll rather than wait for the operator to navigate back.
 	useEffect(() => {
@@ -62,12 +95,11 @@ export default function Orders() {
 
 	const claim = async (orderId: string) => {
 		setBusy(orderId);
+		setActionError(null);
 		try {
-			const board = await api.selectOrder(url, orderId);
-			setOrders(board.orders);
-			setActiveId(board.active_order_id);
+			applyBoard(await api.selectOrder(url, orderId));
 		} catch {
-			setError('Could not claim that order. It may have moved on — refreshing.');
+			setActionError(`Could not claim ${orderId}. It may have moved on; the board has been refreshed.`);
 			await refresh();
 		} finally {
 			setBusy(null);
@@ -75,11 +107,14 @@ export default function Orders() {
 	};
 
 	const release = async () => {
+		setConfirmRelease(false);
 		setBusy(activeId);
+		setActionError(null);
 		try {
-			const board = await api.selectOrder(url, '');
-			setOrders(board.orders);
-			setActiveId(board.active_order_id);
+			applyBoard(await api.selectOrder(url, ''));
+		} catch {
+			setActionError(`Could not release ${activeId}. Check the connection and try again.`);
+			await refresh();
 		} finally {
 			setBusy(null);
 		}
@@ -104,16 +139,6 @@ export default function Orders() {
 						Sent over from the storefront. Claim one to put it on the drum.
 					</p>
 				</div>
-				{active && (
-					<button
-						type="button"
-						onClick={release}
-						disabled={busy !== null}
-						className="min-h-[44px] rounded-full border border-theme-border px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-muted transition-colors hover:border-theme-accent hover:text-theme-foreground disabled:opacity-50"
-					>
-						Release
-					</button>
-				)}
 			</div>
 
 			<BoardControls
@@ -128,6 +153,19 @@ export default function Orders() {
 
 			{error && <p className="text-sm text-theme-accent">{error}</p>}
 
+			{actionError && (
+				<div className="flex flex-wrap items-center justify-between gap-3 rounded-design border border-theme-accent/60 bg-theme-accent/10 px-4 py-2">
+					<p className="text-sm text-theme-foreground">{actionError}</p>
+					<button
+						type="button"
+						onClick={() => setActionError(null)}
+						className={`${pillBtn} border-theme-border text-theme-muted hover:text-theme-foreground`}
+					>
+						Dismiss
+					</button>
+				</div>
+			)}
+
 			{active && (
 				<div className="rounded-design-lg border border-theme-accent bg-theme-subtle p-5 shadow-xl shadow-black/10">
 					<div className="flex flex-wrap items-center justify-between gap-3">
@@ -135,19 +173,27 @@ export default function Orders() {
 							<div className="text-xs uppercase tracking-[0.2em] text-theme-muted">On the drum</div>
 							<div className="mt-1 font-serif text-2xl text-theme-foreground">{active.order_id}</div>
 						</div>
-						<button
-							type="button"
-							onClick={() => navigate('/')}
-							className="min-h-[44px] rounded-full bg-theme-accent px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-accent-fg transition-transform hover:scale-[1.02]"
-						>
-							Go to Control
-						</button>
+						<div className="flex flex-wrap items-center gap-3">
+							<button
+								type="button"
+								onClick={() => setConfirmRelease(true)}
+								disabled={busy !== null}
+								className={`${pillBtn} border-theme-border text-theme-muted hover:border-theme-accent hover:text-theme-foreground`}
+							>
+								{busy === activeId ? 'Releasing…' : 'Release'}
+							</button>
+							<button
+								type="button"
+								onClick={() => navigate('/')}
+								className="min-h-[3rem] rounded-full bg-theme-accent px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-accent-fg transition-transform hover:scale-[1.02] active:scale-[0.97] active:brightness-90"
+							>
+								Go to Control
+							</button>
+						</div>
 					</div>
 					<p className="mt-3 text-sm text-theme-muted">
-						Starting a roast reports <span className="text-theme-foreground">Roasting</span> against this
-						order; running the program to the end reports{' '}
-						<span className="text-theme-foreground">Roasted</span> and frees the drum. Stopping by hand
-						reports neither.
+						Start → <span className="text-theme-foreground">Roasting</span>. Program finishes →{' '}
+						<span className="text-theme-foreground">Roasted</span>. Manual stop reports nothing.
 					</p>
 				</div>
 			)}
@@ -165,7 +211,9 @@ export default function Orders() {
 				))}
 			</div>
 
-			{visible.length === 0 && !error && (
+			{!loaded && <p className="text-sm text-theme-muted">Loading orders…</p>}
+
+			{loaded && visible.length === 0 && !error && (
 				<p className="text-sm text-theme-muted">
 					{orders.length === 0
 						? 'No orders on the board. They arrive as the storefront sends them.'
@@ -179,16 +227,45 @@ export default function Orders() {
 				hidden={hidden}
 				counts={countByStatus(orders)}
 				onToggle={(status) =>
-					setHidden((h) => (h.includes(status) ? h.filter((s) => s !== status) : [...h, status]))
+					setHidden(hidden.includes(status) ? hidden.filter((s) => s !== status) : [...hidden, status])
 				}
 				onShowAll={() => setHidden([])}
 				onReset={() => setHidden(DEFAULT_HIDDEN)}
 			/>
+
+			<Modal
+				open={confirmRelease}
+				onClose={() => setConfirmRelease(false)}
+				title="Release this order?"
+				footer={
+					<div className="flex justify-between gap-3">
+						<button
+							type="button"
+							onClick={() => setConfirmRelease(false)}
+							className={`${pillBtn} border-theme-border text-theme-foreground hover:border-theme-accent`}
+						>
+							Keep it
+						</button>
+						<button
+							type="button"
+							onClick={release}
+							className="min-h-[3rem] rounded-full bg-theme-status-warn px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-page transition-transform active:scale-[0.97] active:brightness-90"
+						>
+							Release
+						</button>
+					</div>
+				}
+			>
+				<p className="text-sm text-theme-foreground">
+					<span className="font-medium">{activeId}</span> comes off the drum and goes back on the board. Its
+					status doesn’t change, and the next roast won’t report against it.
+				</p>
+			</Modal>
 		</div>
 	);
 }
 
-// BoardControls holds the filter + sort affordances: a wrapping row of pill buttons rather than a menu, so it stays one tap deep and survives a narrow portrait screen. every target clears 44px.
+// BoardControls holds the filter + sort affordances: a wrapping row of pill buttons rather than a menu, so it stays one tap deep and survives a narrow portrait screen. every target clears 3rem.
 function BoardControls({
 	hiddenCount,
 	filterActive,
@@ -214,7 +291,7 @@ function BoardControls({
 				type="button"
 				onClick={onOpenFilter}
 				className={[
-					'inline-flex min-h-[44px] items-center gap-2 rounded-full border px-5 py-2 text-sm uppercase tracking-[0.15em] transition-colors',
+					'inline-flex min-h-[3rem] items-center gap-2 rounded-full border px-5 py-2 text-sm uppercase tracking-[0.15em] transition-colors active:bg-theme-foreground/10',
 					filterActive
 						? 'border-theme-accent text-theme-foreground'
 						: 'border-theme-border text-theme-muted hover:text-theme-foreground',
@@ -229,7 +306,7 @@ function BoardControls({
 				)}
 			</button>
 
-			<div className="inline-flex min-h-[44px] items-center rounded-full border border-theme-border p-1">
+			<div role="group" aria-label="Sort by" className="inline-flex items-center gap-1 rounded-full border border-theme-border p-1">
 				{(
 					[
 						['status', 'Status'],
@@ -241,25 +318,27 @@ function BoardControls({
 						type="button"
 						onClick={() => onSortField(value)}
 						className={[
-							'rounded-full px-4 py-1.5 text-sm transition-colors',
+							'min-h-[3rem] min-w-[4.5rem] rounded-full px-4 text-sm transition-colors',
 							value === sortField
-								? 'bg-theme-accent text-theme-accent-fg'
-								: 'text-theme-muted hover:text-theme-foreground',
+								? 'bg-theme-accent text-theme-accent-fg active:brightness-90'
+								: 'text-theme-muted hover:text-theme-foreground active:bg-theme-foreground/10',
 						].join(' ')}
 					>
 						{label}
 					</button>
 				))}
-				<button
-					type="button"
-					onClick={onToggleDir}
-					aria-label={`Sorted ${sortDir === 'asc' ? 'ascending' : 'descending'} — tap to reverse`}
-					title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
-					className="ml-1 rounded-full p-2 text-theme-muted transition-colors hover:text-theme-foreground"
-				>
-					<DirIcon className="h-5 w-5" />
-				</button>
 			</div>
+
+			{/* direction is its own control, spaced off the field toggle, with its state written out rather than left to a tooltip */}
+			<button
+				type="button"
+				onClick={onToggleDir}
+				aria-label={`Sorted ${sortDir === 'asc' ? 'ascending' : 'descending'}. Tap to reverse.`}
+				className="inline-flex min-h-[3rem] items-center gap-2 rounded-full border border-theme-border px-4 text-sm text-theme-muted transition-colors hover:text-theme-foreground active:bg-theme-foreground/10"
+			>
+				<DirIcon className="h-5 w-5" />
+				{sortDir === 'asc' ? 'Asc' : 'Desc'}
+			</button>
 		</div>
 	);
 }
@@ -283,7 +362,29 @@ function FilterModal({
 	onReset: () => void;
 }) {
 	return (
-		<Modal open={open} onClose={onClose} title="Filter by status">
+		<Modal
+			open={open}
+			onClose={onClose}
+			title="Filter by status"
+			footer={
+				<div className="flex gap-3">
+					<button
+						type="button"
+						onClick={onShowAll}
+						className={`${pillBtn} flex-1 border-theme-border text-theme-foreground hover:border-theme-accent`}
+					>
+						Show all
+					</button>
+					<button
+						type="button"
+						onClick={onReset}
+						className={`${pillBtn} flex-1 border-theme-border text-theme-muted hover:text-theme-foreground`}
+					>
+						Reset
+					</button>
+				</div>
+			}
+		>
 			<div className="flex flex-col gap-2">
 				{FILTERABLE_STATUSES.map((status) => {
 					const shown = !hidden.includes(status);
@@ -295,7 +396,7 @@ function FilterModal({
 							onClick={() => onToggle(status)}
 							aria-pressed={shown}
 							className={[
-								'flex min-h-[52px] items-center justify-between gap-3 rounded-design border px-4 py-3 text-left transition-colors',
+								'flex min-h-[3.5rem] items-center justify-between gap-3 rounded-design border px-4 py-3 text-left transition-colors active:bg-theme-foreground/10',
 								shown ? 'border-theme-border bg-theme-subtle' : 'border-theme-border/50 opacity-50',
 							].join(' ')}
 						>
@@ -317,23 +418,6 @@ function FilterModal({
 						</button>
 					);
 				})}
-			</div>
-
-			<div className="mt-5 flex gap-2">
-				<button
-					type="button"
-					onClick={onShowAll}
-					className="min-h-[44px] flex-1 rounded-full border border-theme-border px-4 py-2 text-sm uppercase tracking-[0.15em] text-theme-foreground transition-colors hover:border-theme-accent"
-				>
-					Show all
-				</button>
-				<button
-					type="button"
-					onClick={onReset}
-					className="min-h-[44px] flex-1 rounded-full border border-theme-border px-4 py-2 text-sm uppercase tracking-[0.15em] text-theme-muted transition-colors hover:text-theme-foreground"
-				>
-					Reset
-				</button>
 			</div>
 		</Modal>
 	);
@@ -416,15 +500,17 @@ function OrderCard({
 
 			<div className="mt-auto">
 				{claimable ? (
-					<button
-						type="button"
-						onClick={onClaim}
-						disabled={busy || hasActive}
-						title={hasActive ? 'Release the order on the drum first' : undefined}
-						className="min-h-[44px] w-full rounded-full border border-theme-border px-4 py-2 text-sm uppercase tracking-[0.15em] text-theme-foreground transition-colors hover:border-theme-accent disabled:opacity-50"
-					>
-						{busy ? 'Claiming…' : 'Claim'}
-					</button>
+					<div className="flex flex-col gap-2">
+						<button
+							type="button"
+							onClick={onClaim}
+							disabled={busy || hasActive}
+							className={`${pillBtn} w-full border-theme-border text-theme-foreground hover:border-theme-accent`}
+						>
+							{busy ? 'Claiming…' : 'Claim'}
+						</button>
+						{hasActive && <p className="text-xs text-theme-muted">Release the order on the drum first.</p>}
+					</div>
 				) : (
 					<p className="text-xs text-theme-muted">{whyNotClaimable(order, isActive)}</p>
 				)}
