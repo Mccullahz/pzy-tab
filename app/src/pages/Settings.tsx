@@ -10,31 +10,50 @@ import { checkHealth } from '../lib/api';
 import { clearControlToken, getControlToken, isValidControlToken, setControlToken } from '../lib/controlToken';
 
 const inputClass =
-	'w-full rounded-design border border-theme-border bg-theme-subtle px-3 py-2 text-theme-foreground outline-none transition-colors focus:border-theme-accent';
+	'min-h-[3rem] w-full rounded-design border border-theme-border bg-theme-subtle px-3 py-2 text-theme-foreground outline-none transition-colors focus:border-theme-accent';
+
+const HEALTH_POLL_MS = 5000;
 
 type Health = 'checking' | 'ok' | 'down';
+type HealthResult = { url: string; ok: boolean };
 
 export default function SettingsPage() {
 	const { settings, update, reset } = useSettings();
 	const url = settings.backendUrl;
-	// keyed by the URL it was checked against, so a just-changed backend reads
-	// "Checking…" until its own result lands (no synchronous setState in the
-	// effect).
-	const [checked, setChecked] = useState<{ url: string; health: Health } | null>(null);
-	const health: Health = checked?.url === url ? checked.health : 'checking';
+	// the last answer, tagged with the URL it was for: a result for an old URL
+	// reads as "checking" without having to reset state when the URL changes.
+	const [result, setResult] = useState<HealthResult | null>(null);
+	const [testing, setTesting] = useState(false);
+	const [confirmReset, setConfirmReset] = useState(false);
 
+	// re-check on an interval while the page is open, so the badge is actually
+	// live rather than a snapshot from when the page mounted.
 	useEffect(() => {
 		let alive = true;
-		checkHealth(url).then((ok) => alive && setChecked({ url, health: ok ? 'ok' : 'down' }));
+		let inFlight = false;
+		const tick = async () => {
+			if (inFlight) return;
+			inFlight = true;
+			const ok = await checkHealth(url);
+			inFlight = false;
+			if (alive) setResult({ url, ok });
+		};
+		tick();
+		const id = setInterval(tick, HEALTH_POLL_MS);
 		return () => {
 			alive = false;
+			clearInterval(id);
 		};
 	}, [url]);
 
-	const runHealth = async () => {
-		setChecked({ url, health: 'checking' });
-		setChecked({ url, health: (await checkHealth(url)) ? 'ok' : 'down' });
+	const runTest = async () => {
+		setTesting(true);
+		const ok = await checkHealth(url);
+		setResult({ url, ok });
+		setTesting(false);
 	};
+
+	const health: Health = testing || result?.url !== url ? 'checking' : result.ok ? 'ok' : 'down';
 
 	return (
 		<div className="mx-auto flex max-w-2xl flex-col gap-8">
@@ -72,11 +91,11 @@ export default function SettingsPage() {
 					<ControlTokenField />
 				</Row>
 
-				<Row label="Status" hint="Live reachability of the backend.">
+				<Row label="Status" hint="Reachability of the backend, re-checked every 5 seconds.">
 					<div className="flex items-center gap-3">
 						<span
 							className={[
-								'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-sm',
+								'inline-flex min-h-[2.25rem] items-center gap-2 rounded-full border px-3 py-1 text-sm',
 								health === 'down'
 									? 'border-theme-accent/60 text-theme-foreground'
 									: health === 'ok'
@@ -98,10 +117,11 @@ export default function SettingsPage() {
 						</span>
 						<button
 							type="button"
-							onClick={runHealth}
-							className="rounded-full border border-theme-border px-4 py-1 text-sm uppercase tracking-[0.15em] text-theme-muted transition-colors hover:text-theme-foreground"
+							onClick={runTest}
+							disabled={testing}
+							className="min-h-[3rem] rounded-full border border-theme-border px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-muted transition-colors hover:text-theme-foreground active:bg-theme-foreground/10 disabled:opacity-50"
 						>
-							Test
+							Test now
 						</button>
 					</div>
 				</Row>
@@ -154,15 +174,43 @@ export default function SettingsPage() {
 				</Row>
 			</Panel>
 
-			<div>
-				<button
-					type="button"
-					onClick={reset}
-					className="rounded-full border border-theme-border px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-muted transition-colors hover:border-theme-accent hover:text-theme-foreground"
-				>
-					Reset to defaults
-				</button>
-			</div>
+			{/* resetting also rewrites the backend URL, which can cut the tablet off from the roaster -- so it asks first */}
+			{confirmReset ? (
+				<div className="flex flex-col gap-3 rounded-design-lg border border-theme-status-warn/60 bg-theme-status-warn/10 p-4">
+					<p className="text-sm text-theme-foreground">
+						Reset every setting on this tablet, including the backend URL?
+					</p>
+					<div className="flex justify-between gap-3">
+						<button
+							type="button"
+							onClick={() => setConfirmReset(false)}
+							className="min-h-[3rem] rounded-full border border-theme-border px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-foreground transition-colors hover:border-theme-accent active:bg-theme-foreground/10"
+						>
+							Cancel
+						</button>
+						<button
+							type="button"
+							onClick={() => {
+								reset();
+								setConfirmReset(false);
+							}}
+							className="min-h-[3rem] rounded-full bg-theme-status-warn px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-page transition-transform active:scale-[0.97] active:brightness-90"
+						>
+							Reset
+						</button>
+					</div>
+				</div>
+			) : (
+				<div>
+					<button
+						type="button"
+						onClick={() => setConfirmReset(true)}
+						className="min-h-[3rem] rounded-full border border-theme-border px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-muted transition-colors hover:border-theme-accent hover:text-theme-foreground active:bg-theme-foreground/10"
+					>
+						Reset to defaults
+					</button>
+				</div>
+			)}
 		</div>
 	);
 }
@@ -197,7 +245,7 @@ function UrlField({
 
 	return (
 		<div className="flex flex-col gap-2 sm:items-end">
-			<div className="flex w-full gap-2">
+			<div className="flex w-full gap-3">
 				<input
 					className={inputClass}
 					value={draft}
@@ -218,7 +266,7 @@ function UrlField({
 					type="button"
 					onClick={apply}
 					disabled={draft.trim() === value || pending !== null}
-					className="shrink-0 rounded-full bg-theme-accent px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-accent-fg transition-transform hover:scale-[1.02] disabled:opacity-40"
+					className="min-h-[3rem] shrink-0 rounded-full bg-theme-accent px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-accent-fg transition-transform hover:scale-[1.02] active:scale-[0.97] disabled:opacity-40"
 				>
 					Apply
 				</button>
@@ -227,18 +275,18 @@ function UrlField({
 			{pending !== null && confirm && (
 				<div className="w-full rounded-design border border-theme-accent/60 bg-theme-accent/10 p-3 text-left text-sm text-theme-foreground">
 					<p>{confirm(pending)}</p>
-					<div className="mt-3 flex justify-end gap-2">
+					<div className="mt-3 flex justify-end gap-3">
 						<button
 							type="button"
 							onClick={() => setPending(null)}
-							className="rounded-full border border-theme-border px-4 py-2 text-sm uppercase tracking-[0.15em] text-theme-muted"
+							className="min-h-[3rem] rounded-full border border-theme-border px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-muted active:bg-theme-foreground/10"
 						>
 							Cancel
 						</button>
 						<button
 							type="button"
 							onClick={() => onApply(pending)}
-							className="rounded-full bg-theme-accent px-4 py-2 text-sm uppercase tracking-[0.15em] text-theme-accent-fg"
+							className="min-h-[3rem] rounded-full bg-theme-accent px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-accent-fg active:brightness-90"
 						>
 							Confirm
 						</button>
@@ -302,7 +350,7 @@ function ControlTokenField() {
 					type="button"
 					onClick={save}
 					disabled={draft.trim() === ''}
-					className="shrink-0 rounded-full bg-theme-accent px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-accent-fg transition-transform hover:scale-[1.02] disabled:opacity-40"
+					className="min-h-[3rem] shrink-0 rounded-full bg-theme-accent px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-accent-fg transition-transform hover:scale-[1.02] disabled:opacity-40"
 				>
 					Save
 				</button>
@@ -310,7 +358,7 @@ function ControlTokenField() {
 					type="button"
 					onClick={clear}
 					disabled={!isSet}
-					className="shrink-0 rounded-full border border-theme-border px-4 py-2 text-sm uppercase tracking-[0.15em] text-theme-muted transition-colors hover:text-theme-foreground disabled:opacity-40"
+					className="min-h-[3rem] shrink-0 rounded-full border border-theme-border px-4 py-2 text-sm uppercase tracking-[0.15em] text-theme-muted transition-colors hover:text-theme-foreground disabled:opacity-40"
 				>
 					Clear
 				</button>
@@ -352,15 +400,17 @@ function ToggleGroup<T extends string | number>({
 	options: { value: T; label: string }[];
 }) {
 	return (
-		<div className="inline-flex rounded-full border border-theme-border p-1">
+		<div role="group" className="inline-flex gap-1 rounded-full border border-theme-border p-1">
 			{options.map((o) => (
 				<button
 					key={String(o.value)}
 					type="button"
 					onClick={() => onChange(o.value)}
 					className={[
-						'rounded-full px-4 py-1.5 text-sm transition-colors',
-						o.value === value ? 'bg-theme-accent text-theme-accent-fg' : 'text-theme-muted hover:text-theme-foreground',
+						'min-h-[3rem] min-w-[3.5rem] rounded-full px-4 text-sm transition-colors',
+						o.value === value
+							? 'bg-theme-accent text-theme-accent-fg active:brightness-90'
+							: 'text-theme-muted hover:text-theme-foreground active:bg-theme-foreground/10',
 					].join(' ')}
 				>
 					{o.label}

@@ -1,11 +1,15 @@
 // control (landing) view. the live dashboard: gauge cluster, roast controls,
-// manual overrides and the roast graph, all driven by the polled /status feed.
+// manual overrides and the roast graph, all driven by the shared /status feed.
+//
+// landscape tablet (lg): a viewport "stage" -- the page is exactly the height
+// left under the chrome, with Info + Options in a left column and the console
+// (overrides + chart) on the right, the chart flexing to fill. nothing important
+// sits below the fold. portrait: Info and Options share a row so the chart is
+// on screen without scrolling; phones stack and scroll.
 
 import { useMemo } from 'react';
-import { Link } from 'react-router-dom';
 import type { Step } from '../lib/api';
 import { useRoaster } from '../hooks/useRoaster';
-import { useSettings } from '../lib/settings';
 import { planPoints } from '../lib/profile';
 import Info from '../components/Info';
 import Options from '../components/Options';
@@ -18,8 +22,7 @@ const FAULT_TEXT: Record<string, string> = {
 };
 
 export default function Control() {
-	const { status, samples, connected, start, stop, load, setOverride, clearOverride } = useRoaster();
-	const { settings } = useSettings();
+	const { status, samples, connected, setOverride, clearOverride } = useRoaster();
 
 	// the active program's predicted curve, for the graph overlay. keyed off the
 	// serialised steps so it only recomputes when the program actually changes,
@@ -31,42 +34,32 @@ export default function Control() {
 	}, [stepsKey]);
 
 	return (
-		<div className="flex flex-col gap-4">
-			{!connected && (
-				<div className="rounded-design border border-theme-accent/60 bg-theme-accent/10 px-4 py-3 text-sm text-theme-foreground">
-					Can’t reach the roaster at <span className="font-medium">{settings.backendUrl}</span>. Check the
-					backend, or update the address in{' '}
-					<Link to="/settings" className="text-theme-accent hover:underline">
-						Settings
-					</Link>
-					.
+		<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:landscape:h-[calc(100svh-var(--nav-h)-env(safe-area-inset-top)-var(--runbar-h)-2.25rem)] lg:landscape:min-h-[36rem] lg:landscape:grid-cols-12">
+			{/* left column (landscape) / top row (portrait) */}
+			<div className="contents lg:landscape:col-span-4 lg:landscape:flex lg:landscape:min-h-0 lg:landscape:flex-col lg:landscape:gap-4">
+				{/* latched until the next start: the backend stopped the roast itself */}
+				{status?.fault && (
+					<div
+						role="alert"
+						className="rounded-design border-2 border-theme-status-warn bg-theme-status-warn/15 px-4 py-3 text-base font-medium text-theme-foreground sm:col-span-2 lg:landscape:shrink-0"
+					>
+						Roast stopped automatically: {FAULT_TEXT[status.fault] ?? status.fault}.
+					</div>
+				)}
+				<div className="min-h-0 lg:landscape:flex-1">
+					<Info status={status} connected={connected} />
 				</div>
-			)}
-
-			{status?.fault && (
-				<div
-					role="alert"
-					className="rounded-design border-2 border-theme-status-warn bg-theme-status-warn/15 px-4 py-3 text-base font-medium text-theme-foreground"
-				>
-					Roast stopped automatically: {FAULT_TEXT[status.fault] ?? status.fault}.
-				</div>
-			)}
-
-			<div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-				<div className="lg:col-span-5">
-					<Info status={status} />
-				</div>
-				<div className="lg:col-span-7">
-					<Options status={status} onStart={start} onStop={stop} onLoad={load} />
+				<div className="lg:landscape:shrink-0">
+					<Options />
 				</div>
 			</div>
 
 			<RoastConsole
+				className="min-h-0 sm:col-span-2 lg:landscape:col-span-8"
 				status={status}
+				connected={connected}
 				samples={samples}
 				plan={plan}
-				onStart={start}
-				onStop={stop}
 				onSet={setOverride}
 				onClear={clearOverride}
 			/>

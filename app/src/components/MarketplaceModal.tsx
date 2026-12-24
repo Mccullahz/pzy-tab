@@ -76,7 +76,12 @@ export default function MarketplaceModal({ open, onClose, onImported, existingNa
 
 	return (
 		<Modal open={open} onClose={onClose} title="Profile Marketplace">
-			{state === 'loading' && <p className="py-10 text-center text-sm text-theme-muted">Loading catalog…</p>}
+			{state === 'loading' && (
+				<p role="status" className="flex items-center justify-center gap-3 py-10 text-sm text-theme-muted">
+					<span className="h-4 w-4 animate-spin rounded-full border-2 border-theme-muted border-t-transparent" />
+					Loading catalog…
+				</p>
+			)}
 
 			{state === 'unavailable' && (
 				<div className="flex flex-col items-center gap-2 py-10 text-center">
@@ -88,7 +93,7 @@ export default function MarketplaceModal({ open, onClose, onImported, existingNa
 					<button
 						type="button"
 						onClick={fetchCatalog}
-						className="mt-2 rounded-full border border-theme-border px-4 py-1.5 text-sm uppercase tracking-[0.15em] text-theme-muted transition-colors hover:text-theme-foreground"
+						className="mt-2 min-h-[3rem] rounded-full border border-theme-border px-5 py-2 text-sm uppercase tracking-[0.15em] text-theme-muted transition-colors hover:text-theme-foreground active:bg-theme-foreground/10"
 					>
 						Retry
 					</button>
@@ -98,7 +103,8 @@ export default function MarketplaceModal({ open, onClose, onImported, existingNa
 			{state === 'ready' && (
 				<>
 					{error && <p className="mb-3 text-sm text-theme-accent">{error}</p>}
-					<div className="flex max-h-[60vh] flex-col gap-2 overflow-y-auto">
+					{/* -mx-1 px-1 py-1 gives focus/pressed rings room so the scroller doesn't clip them */}
+					<div className="-mx-1 flex max-h-[60svh] flex-col gap-3 overflow-y-auto px-1 py-1">
 						{items.length === 0 && (
 							<p className="py-8 text-center text-sm text-theme-muted">No profiles published yet.</p>
 						)}
@@ -107,7 +113,7 @@ export default function MarketplaceModal({ open, onClose, onImported, existingNa
 							return (
 								<div
 									key={m.name}
-									className="flex items-center justify-between gap-4 rounded-design border border-theme-border px-4 py-3"
+									className="flex min-h-[3rem] items-center justify-between gap-4 rounded-design border border-theme-border px-4 py-3"
 								>
 									<div className="min-w-0">
 										<div className="font-serif text-lg text-theme-foreground">{m.name}</div>
@@ -125,10 +131,10 @@ export default function MarketplaceModal({ open, onClose, onImported, existingNa
 										onClick={() => install(m)}
 										disabled={busy !== null}
 										className={[
-											'shrink-0 rounded-full px-4 py-2 text-xs uppercase tracking-[0.15em] transition-transform hover:scale-[1.02] disabled:opacity-50',
+											'min-h-[3rem] min-w-[5.5rem] shrink-0 rounded-full px-4 py-2 text-sm uppercase tracking-[0.15em] outline-none ring-inset transition-transform hover:scale-[1.02] focus-visible:ring-2 focus-visible:ring-theme-foreground active:scale-[0.97] disabled:opacity-50',
 											owned
-												? 'border border-theme-border text-theme-muted'
-												: 'bg-theme-accent text-theme-accent-fg',
+												? 'border border-theme-border text-theme-muted active:bg-theme-foreground/10'
+												: 'bg-theme-accent text-theme-accent-fg active:brightness-90',
 										].join(' ')}
 									>
 										{busy === m.name ? 'Saving…' : owned ? 'Update' : 'Save'}

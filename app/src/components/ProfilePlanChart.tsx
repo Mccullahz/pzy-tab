@@ -104,17 +104,17 @@ export default function ProfilePlanChart({ steps }: { steps: Step[] }) {
 			</Panel>
 
 			{/* shared time axis */}
-			<div className="relative mt-1 h-4">
-				{bounds.map((b, i) => (
+			<div className="relative mt-1 h-5">
+				{axisTicks(bounds, total).map((b, i) => (
 					<span
 						key={i}
-						className="absolute -translate-x-1/2 text-[0.6rem] tabular-nums text-theme-muted"
+						className="absolute -translate-x-1/2 text-xs tabular-nums text-theme-muted"
 						style={{ left: `${(b.end / total) * 100}%` }}
 					>
 						{formatClock(b.end)}
 					</span>
 				))}
-				<span className="absolute left-0 text-[0.6rem] tabular-nums text-theme-muted">0:00</span>
+				<span className="absolute left-0 text-xs tabular-nums text-theme-muted">0:00</span>
 			</div>
 		</div>
 	);
@@ -134,8 +134,8 @@ function Panel({
 	return (
 		<div>
 			<div className="flex items-baseline justify-between">
-				<span className="text-[0.65rem] uppercase tracking-[0.2em] text-theme-muted">{title}</span>
-				<span className="text-[0.6rem] text-theme-muted">{unit}</span>
+				<span className="text-xs uppercase tracking-[0.2em] text-theme-muted">{title}</span>
+				<span className="text-xs text-theme-muted">{unit}</span>
 			</div>
 			<svg
 				viewBox={`0 0 ${VW} ${height}`}
@@ -178,4 +178,26 @@ function StepBands({
 			)}
 		</>
 	);
+}
+
+// axisTicks drops step-end labels that would collide: a zero-length or very
+// short step (e.g. a duration field cleared mid-edit) would otherwise stack its
+// label on top of a neighbour's, or on the fixed 0:00 at the left edge. keeps
+// the last label so the program's total is always shown.
+const MIN_TICK_GAP = 0.08; // fraction of the axis width
+
+function axisTicks(bounds: { start: number; end: number }[], total: number) {
+	if (total <= 0) return [];
+	const ticks: { start: number; end: number }[] = [];
+	let lastPos = 0; // the 0:00 label
+	bounds.forEach((b, i) => {
+		const pos = b.end / total;
+		const isLast = i === bounds.length - 1;
+		if (pos - lastPos < MIN_TICK_GAP && !isLast) return;
+		if (isLast && ticks.length && pos - lastPos < MIN_TICK_GAP) ticks.pop();
+		if (pos - 0 < MIN_TICK_GAP) return;
+		ticks.push(b);
+		lastPos = pos;
+	});
+	return ticks;
 }

@@ -71,6 +71,18 @@
   /* motion */
   --ease-quiet: cubic-bezier(0.22, 1, 0.36, 1);
   --duration-comfortable: 500ms;
+  /* sheets and dialogs -- matches the storefront's sheet motion */
+  --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --duration-sheet: 340ms;
+
+  /* shell chrome heights. the Control page sizes its landscape stage against
+     these, so the live chart fills the viewport instead of sitting below it.
+     --runbar-h is overridden on the shell while a roast is running. */
+  --nav-h: 4rem;
+  --tabbar-h: 4rem;
+  --runbar-h: 0rem;
+  --gutter: 1.5rem;
+  --page: 2.5rem;
 
   /* typography scale (YAML) — used from tailwind arbitrary where needed */
 
@@ -87,6 +99,9 @@
   --theme-accent: var(--color-muted-rose);
   --theme-accent-foreground: #ffffff;
   --theme-nav-bg: color-mix(in srgb, var(--color-roasted-crema) 92%, #000 8%);
+  /* Stop: the one control that must never be mistaken for the brand accent. */
+  --theme-stop: #b3261e;
+  --theme-stop-foreground: #ffffff;
 
   /* fulfillment status colours. deliberately desaturated so a board full of
      orders still reads as this palette rather than a traffic light; they carry
@@ -111,6 +126,8 @@
   --theme-accent: var(--color-muted-rose);
   --theme-accent-foreground: var(--rl-color-roasted-crema-token);
   --theme-nav-bg: color-mix(in srgb, var(--rl-color-surface-container) 88%, transparent);
+  --theme-stop: #c83a32;
+  --theme-stop-foreground: #ffffff;
 
   /* same roles, lifted for a dark surface: on this backdrop the light-theme
      values would sit too close to the background to read at chip size. */
@@ -147,12 +164,99 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* touch polish: no double-tap zoom on controls, no long-press text selection */
+/* touch polish: no double-tap zoom on controls, no long-press text selection
+   or callout anywhere in the app shell -- it's a control panel, not a page.
+   form fields get selection back so values can still be edited. */
 button,
 a {
   touch-action: manipulation;
+}
+#root {
   -webkit-user-select: none;
   user-select: none;
+  -webkit-touch-callout: none;
+}
+input,
+textarea,
+select,
+[contenteditable='true'] {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* where the floating notices (StatusToasts) must sit to clear the chrome: the
+   running bar is under the top bar in landscape, above the tab bar in portrait.
+   resolved here, on the shell, where --runbar-h is set. */
+.app-shell {
+  --runbar-top: 0rem;
+  --runbar-bottom: var(--runbar-h);
+  --tabbar-bottom: var(--tabbar-h);
+}
+@media (orientation: landscape) {
+  .app-shell {
+    --runbar-top: var(--runbar-h);
+    --runbar-bottom: 0rem;
+    --tabbar-bottom: 0rem;
+  }
+}
+
+/* horizontal page padding that also clears a landscape notch / rounded corner */
+.px-shell {
+  padding-left: max(var(--gutter), env(safe-area-inset-left));
+  padding-right: max(var(--gutter), env(safe-area-inset-right));
+}
+@media (min-width: 1280px) {
+  .px-shell {
+    padding-left: max(var(--page), env(safe-area-inset-left));
+    padding-right: max(var(--page), env(safe-area-inset-right));
+  }
+}
+
+/* full-screen surfaces (console dialog, modal frame) keep clear of every inset */
+.p-safe {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+  padding-right: max(0.75rem, env(safe-area-inset-right));
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  padding-left: max(0.75rem, env(safe-area-inset-left));
+}
+@media (min-width: 640px) {
+  .p-safe {
+    padding-top: max(1.5rem, env(safe-area-inset-top));
+    padding-right: max(1.5rem, env(safe-area-inset-right));
+    padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+    padding-left: max(1.5rem, env(safe-area-inset-left));
+  }
+}
+
+/* hold-to-start fill: linear while held, quick drain on release */
+.hold-fill {
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 150ms ease-out;
+}
+.hold-fill[data-holding='true'] {
+  transform: scaleX(1);
+  transition: transform var(--hold-ms, 600ms) linear;
+}
+
+/* reduced motion: drop the pulse and the decorative transitions. the hold-to-
+   start fill stays -- it is feedback, not decoration. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .animate-pulse {
+    animation: none !important;
+  }
+  .hold-fill[data-holding='true'] {
+    transition-duration: var(--hold-ms, 600ms) !important;
+  }
 }
 
 /* the app shell's scroll pane: hide the scrollbar like a native scroll view --

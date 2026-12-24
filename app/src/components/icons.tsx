@@ -21,6 +21,36 @@ export function PauseIcon({ className }: IconProps) {
 	);
 }
 
+// Stop is a filled square -- the universal "stop", never the Pause bars: a
+// paused roast and a stopped heater are not the same thing.
+export function StopIcon({ className }: IconProps) {
+	return (
+		<svg className={className} {...base} fill="currentColor" stroke="none">
+			<rect x="5" y="5" width="14" height="14" rx="2" />
+		</svg>
+	);
+}
+
+export function AlertIcon({ className }: IconProps) {
+	return (
+		<svg className={className} {...base}>
+			<path d="M12 4l9 16H3L12 4z" />
+			<path d="M12 10v4" />
+			<path d="M12 17h.01" />
+		</svg>
+	);
+}
+
+// back-to-auto: hand a value back to the program.
+export function UndoIcon({ className }: IconProps) {
+	return (
+		<svg className={className} {...base}>
+			<path d="M9 14L4 9l5-5" />
+			<path d="M4 9h10a6 6 0 0 1 0 12h-3" />
+		</svg>
+	);
+}
+
 export function PlayIcon({ className }: IconProps) {
 	return (
 		<svg className={className} {...base} fill="currentColor" stroke="none">

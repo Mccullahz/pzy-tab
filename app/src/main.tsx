@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter } from 'react-router-dom';
+import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 // self-hosted fonts (no Google Fonts / CDN): the kiosk runs offline on a LAN.
 // Inter: wght axis (Google served 400-600). Newsreader: wght + opsz axes, upright
 // and italic, matching the old `ital,opsz,wght@...6..72` request.
@@ -20,10 +20,13 @@ try {
 	document.documentElement.classList.add('dark');
 }
 
+// a data router (rather than <BrowserRouter>) so useBlocker works: the profile
+// editor's unsaved-changes guard needs it to catch the Android/browser back
+// button too. App keeps its own <Routes> under a single splat route.
+const router = createBrowserRouter([{ path: '*', element: <App /> }]);
+
 createRoot(document.getElementById('root')!).render(
 	<StrictMode>
-		<BrowserRouter>
-			<App />
-		</BrowserRouter>
+		<RouterProvider router={router} />
 	</StrictMode>,
 );

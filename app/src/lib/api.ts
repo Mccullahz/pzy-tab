@@ -83,19 +83,39 @@ export function errorMessage(err: unknown, fallback: string): string {
 
 const MAX_ERROR_TEXT = 200;
 
+// a hung backend must surface as an error, not a request that never settles --
+// the UI keys its "disconnected" state and button busy flags off these.
+const DEFAULT_TIMEOUT_MS = 5000;
+
 type RequestOptions = RequestInit & {
 	// attach the control token (backend requests only, never the marketplace).
 	auth?: boolean;
+	timeoutMs?: number;
 };
 
 async function request(base: string, path: string, opts: RequestOptions = {}): Promise<unknown> {
-	const { auth = true, headers, ...init } = opts;
+	const { auth = true, timeoutMs = DEFAULT_TIMEOUT_MS, headers, ...init } = opts;
+	const method = (init.method ?? 'GET').toUpperCase();
 	const h = new Headers(headers);
-	h.set('Content-Type', 'application/json');
+	// GETs carry no Content-Type so they stay "simple" requests (no CORS
+	// preflight); every write declares JSON, which roasterd requires (415).
+	if (method !== 'GET' && method !== 'HEAD' && !h.has('Content-Type')) {
+		h.set('Content-Type', 'application/json');
+	}
 	const token = auth ? getControlToken() : null;
 	if (token) h.set('Authorization', `Bearer ${token}`);
 
-	const res = await fetch(join(base, path), { ...init, headers: h });
+	const ctrl = new AbortController();
+	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+	let res: Response;
+	try {
+		res = await fetch(join(base, path), { ...init, headers: h, signal: ctrl.signal });
+	} catch (err) {
+		if (ctrl.signal.aborted) throw new Error(`${path} timed out after ${timeoutMs / 1000}s`);
+		throw err;
+	} finally {
+		clearTimeout(timer);
+	}
 	if (!res.ok) {
 		if (res.status === 401) {
 			throw new ApiError(401, 'Control token required or wrong — set it in Settings → Connection.');
@@ -229,8 +249,10 @@ function toStatus(v: unknown, path: string): Status {
 	};
 }
 
-export async function getStatus(base: string): Promise<Status> {
-	return toStatus(await request(base, '/status'), '/status');
+// polled every second, so it gets a shorter fuse than actions: a dead link should
+// flip the UI to "disconnected" within a couple of seconds.
+export async function getStatus(base: string, timeoutMs = 2500): Promise<Status> {
+	return toStatus(await request(base, '/status', { timeoutMs }), '/status');
 }
 
 export async function startRoast(base: string): Promise<Status> {
