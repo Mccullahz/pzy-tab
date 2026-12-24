@@ -20,7 +20,8 @@ func storeStub(t *testing.T, events []Event, pageSize int) (*httptest.Server, *i
 		atomic.AddInt64(&calls, 1)
 		since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 
-		var page []Event
+		// the real storefront sends seq on every event and a JSON content type.
+		var page []StoredEvent
 		var next = since
 		for i, e := range events {
 			seq := int64(i + 1)
@@ -30,9 +31,10 @@ func storeStub(t *testing.T, events []Event, pageSize int) (*httptest.Server, *i
 			if len(page) >= pageSize {
 				break
 			}
-			page = append(page, e)
+			page = append(page, StoredEvent{Seq: seq, Event: e})
 			next = seq
 		}
+		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"events":      page,
 			"next_cursor": next,
@@ -86,6 +88,7 @@ func TestReconcileIsIdempotent(t *testing.T) {
 // a peer that rewinds (rebuilt db, wrong pairing) must not put us in a loop.
 func TestReconcileNeverRewindsCursor(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"events": []Event{}, "next_cursor": 0, "has_more": false,
 		})

@@ -7,6 +7,7 @@ func TestRoastEventsFireOnStartAndCompletion(t *testing.T) {
 	OnRoastEvent(func(e RoastEvent) { got = append(got, e) })
 	defer OnRoastEvent(nil)
 
+	Stop()
 	Start()
 	if len(got) != 1 || got[0].Kind != RoastStarted {
 		t.Fatalf("start: got %v", got)
@@ -36,7 +37,7 @@ func TestManualStopDoesNotReportCompletion(t *testing.T) {
 	OnRoastEvent(func(e RoastEvent) { got = append(got, e) })
 	defer OnRoastEvent(nil)
 
-	Start()
+	restart(t)
 	tickTo(60)
 	Stop()
 
@@ -53,6 +54,6 @@ func TestObserverCanReadStateWithoutDeadlock(t *testing.T) {
 	OnRoastEvent(func(e RoastEvent) { _ = Snapshot() })
 	defer OnRoastEvent(nil)
 
-	Start()
+	restart(t)
 	tickTo(Snapshot().ActiveProfile.DurationSec)
 }

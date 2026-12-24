@@ -41,8 +41,8 @@ export function LoadProfileModal({ open, onClose, onLoad, activeName }: LoadProp
 		try {
 			await onLoad(name);
 			onClose();
-		} catch {
-			setError('Failed to load that profile.');
+		} catch (e) {
+			setError(api.errorMessage(e, 'Failed to load that profile.'));
 		} finally {
 			setBusy(null);
 		}
@@ -141,8 +141,8 @@ export function SaveProfileModal({ open, onClose, activeProfile, onSaved }: Save
 			});
 			onSaved?.();
 			onClose();
-		} catch {
-			setError('Failed to save the profile.');
+		} catch (err) {
+			setError(api.errorMessage(err, 'Failed to save the profile.'));
 		} finally {
 			setBusy(false);
 		}
@@ -185,6 +185,7 @@ export function SaveProfileModal({ open, onClose, activeProfile, onSaved }: Save
 					<input
 						className={inputClass}
 						value={form.name}
+						maxLength={64}
 						onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
 						placeholder="e.g. Colombia Huila"
 						autoFocus
@@ -197,6 +198,7 @@ export function SaveProfileModal({ open, onClose, activeProfile, onSaved }: Save
 						<input
 							className={inputClass}
 							value={form.roast_level}
+							maxLength={32}
 							onChange={(e) => setForm((f) => ({ ...f, roast_level: e.target.value }))}
 							placeholder="AG:70-75"
 						/>
@@ -206,6 +208,7 @@ export function SaveProfileModal({ open, onClose, activeProfile, onSaved }: Save
 						<input
 							className={inputClass}
 							value={form.target_weight}
+							maxLength={32}
 							onChange={(e) => setForm((f) => ({ ...f, target_weight: e.target.value }))}
 							placeholder="2.5KG"
 						/>

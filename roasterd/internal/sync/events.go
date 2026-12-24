@@ -7,6 +7,7 @@ package sync
 
 import (
 	"encoding/json"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -149,9 +150,10 @@ const (
 type Log struct {
 	mu      sync.Mutex
 	seq     int64
-	events  []StoredEvent
+	events  []StoredEvent // applied events only, ascending by Seq
 	applied map[string]bool
 	orders  map[string]*OrderState
+	ignored int64 // deliveries that changed nothing; counted, not retained
 }
 
 func NewLog() *Log {
@@ -161,8 +163,12 @@ func NewLog() *Log {
 	}
 }
 
-// Apply runs the §4.3 transition rule and records the event (every delivery is
-// kept for audit, including ignored ones -- only dedup skips recording).
+// Apply runs the §4.3 transition rule. Only events that changed state are
+// recorded in the log and the dedup set: an ignored delivery (unknown order,
+// unknown type, rule rejection) is counted and dropped, so a peer cannot grow
+// memory without bound by sending events that do nothing -- and an event that
+// was ignored for an unknown order can still apply once the order is
+// backfilled (§6.3).
 func (l *Log) Apply(e Event) (outcome string, state *OrderState) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -173,6 +179,10 @@ func (l *Log) Apply(e Event) (outcome string, state *OrderState) {
 	}
 
 	outcome = l.applyLocked(e)
+	if outcome != OutcomeApplied {
+		l.ignored++
+		return outcome, l.snapshot(e.OrderID)
+	}
 
 	l.applied[e.EventID] = true
 	l.seq++
@@ -198,7 +208,7 @@ func (l *Log) applyLocked(e Event) string {
 			Status:       "new",
 			Ordinal:      0,
 			PlacedAt:     e.PlacedAt,
-			Items:        e.Items,
+			Items:        boardItems(e.Items),
 			TotalWeightG: e.TotalWeightG,
 		}
 		return OutcomeApplied
@@ -271,23 +281,31 @@ func (l *Log) applyLocked(e Event) string {
 	return OutcomeIgnored
 }
 
-// Changes returns events with seq > since, ascending, up to limit (§6.1).
+// Changes returns events with seq > since, ascending, up to limit (§6.1). The
+// log is sorted by seq, so the start is found by binary search rather than a
+// scan of the whole history.
 func (l *Log) Changes(since int64, limit int) (events []StoredEvent, nextCursor int64, hasMore bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	nextCursor = since
-	for _, ev := range l.events {
-		if ev.Seq <= since {
-			continue
-		}
-		if len(events) >= limit {
-			return events, nextCursor, true
-		}
-		events = append(events, ev)
-		nextCursor = ev.Seq
+	if limit < 1 {
+		limit = 1
 	}
-	return events, nextCursor, false
+	start := sort.Search(len(l.events), func(i int) bool { return l.events[i].Seq > since })
+	end := min(start+limit, len(l.events))
+	events = append([]StoredEvent(nil), l.events[start:end]...)
+	nextCursor = since
+	if len(events) > 0 {
+		nextCursor = events[len(events)-1].Seq
+	}
+	return events, nextCursor, end < len(l.events)
+}
+
+// IgnoredCount is how many deliveries were ignored (and not retained).
+func (l *Log) IgnoredCount() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ignored
 }
 
 func (l *Log) snapshot(orderID string) *OrderState {

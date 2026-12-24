@@ -12,6 +12,7 @@
 package data
 
 import (
+	"log"
 	"math"
 	"math/rand"
 	"sync"
@@ -65,12 +66,26 @@ type Status struct {
 	StepIndex      int       `json:"step_index"` // active step, -1 when none
 	Overrides      Overrides `json:"overrides"`
 	ActiveProfile  *Profile  `json:"active_profile"`
+	// Fault is set when the safety interlock forced the roast to stop
+	// ("over_temperature", "max_duration"). Empty when there is none; it
+	// clears on the next successful Start.
+	Fault string `json:"fault,omitempty"`
 }
 
 const (
 	ambientTemp     = 22.0  // drum resting temperature, degrees C
 	maxTemp         = 260.0 // hard ceiling for the simulated probe
 	defaultDuration = 720   // fallback when a profile has no steps
+
+	// software safety interlock. a roast that reaches overTempLimit or runs
+	// past maxRoastSeconds is stopped and a fault is latched. these sit well
+	// outside any legal profile (total program length is capped at
+	// maxProgramSeconds) so they only fire when something has gone wrong.
+	overTempLimit   = 245.0
+	maxRoastSeconds = 2400
+
+	FaultOverTemperature = "over_temperature"
+	FaultMaxDuration     = "max_duration"
 )
 
 type roaster struct {
@@ -87,6 +102,7 @@ type roaster struct {
 	ov        Overrides
 	active    *Profile
 	profiles  []Profile
+	fault     string // latched interlock fault, "" when none
 }
 
 var state = newRoaster()
@@ -176,6 +192,18 @@ func Tick() {
 	state.ror = state.targetROR + (rand.Float64() - 0.5)
 	state.temp = clamp(state.base+1.5*math.Sin(float64(state.elapsed)/15.0), ambientTemp, maxTemp)
 
+	// safety interlock first: a forced stop is an abort, not a completion, so
+	// it must win over the end-of-program check and never report the roast
+	// as having produced coffee.
+	switch {
+	case state.temp >= overTempLimit:
+		state.faultLocked(FaultOverTemperature)
+		return
+	case state.elapsed > maxRoastSeconds:
+		state.faultLocked(FaultMaxDuration)
+		return
+	}
+
 	if state.elapsed >= state.durationLocked() {
 		state.running = false
 		completed = true
@@ -183,6 +211,13 @@ func Tick() {
 			profile = state.active.Name
 		}
 	}
+}
+
+// faultLocked forces the roast off and latches why. Caller holds mu.
+func (r *roaster) faultLocked(fault string) {
+	r.running = false
+	r.fault = fault
+	log.Printf("roaster: safety interlock stopped the roast: %s (temp=%.1fC elapsed=%ds)", fault, r.temp, r.elapsed)
 }
 
 // applyCommandLocked refreshes the commanded values from the program + overrides
@@ -235,15 +270,23 @@ func (r *roaster) commandLocked() (ror float64, fan int, drum int, idx int) {
 }
 
 // Start resets the session and begins a new roast. Overrides are cleared so a
-// fresh roast always starts on-program.
-func Start() Status {
+// fresh roast always starts on-program, and any latched fault is cleared.
+// Starting while a roast is already running is refused (ErrRoastRunning) with
+// no state change: a stale or doubled tap must not wipe a live roast.
+func Start() (Status, error) {
 	state.mu.Lock()
+	if state.running {
+		st := state.snapshotLocked()
+		state.mu.Unlock()
+		return st, ErrRoastRunning
+	}
 	state.running = true
 	state.elapsed = 0
 	state.temp = ambientTemp
 	state.base = ambientTemp
 	state.ror = 0
 	state.ov = Overrides{}
+	state.fault = ""
 	state.applyCommandLocked() // commanded from step 0 immediately, not after the first tick
 	profile := ""
 	if state.active != nil {
@@ -252,7 +295,7 @@ func Start() Status {
 	state.mu.Unlock()
 
 	notify(RoastEvent{Kind: RoastStarted, Profile: profile})
-	return Snapshot()
+	return Snapshot(), nil
 }
 
 // Stop halts the roast; temperature then cools toward ambient on subsequent ticks.
@@ -263,30 +306,36 @@ func Stop() Status {
 	return Snapshot()
 }
 
-// SetOverride sets operator overrides. Only non-nil fields are applied.
-func SetOverride(o Overrides) Status {
+// SetOverride sets operator overrides. Only non-nil fields are applied. Values
+// are clamped into the safety envelope: fan and drum keep a minimum so there is
+// always airflow and rotation while heating. NaN/Inf are rejected.
+func SetOverride(o Overrides) (Status, error) {
+	if o.ROR != nil && (math.IsNaN(*o.ROR) || math.IsInf(*o.ROR, 0)) {
+		return Snapshot(), invalid("ror must be a finite number")
+	}
 	state.mu.Lock()
 	if o.ROR != nil {
-		v := clamp(*o.ROR, -50, 60)
+		v := clamp(*o.ROR, minROR, maxROR)
 		state.ov.ROR = &v
 	}
 	if o.FanSpeed != nil {
-		v := clampInt(*o.FanSpeed, 0, 100)
+		v := clampInt(*o.FanSpeed, minFan, maxFan)
 		state.ov.FanSpeed = &v
 	}
 	if o.DrumRPM != nil {
-		v := clampInt(*o.DrumRPM, 0, 200)
+		v := clampInt(*o.DrumRPM, minDrum, maxDrum)
 		state.ov.DrumRPM = &v
 	}
 	if state.running {
 		state.applyCommandLocked()
 	}
 	state.mu.Unlock()
-	return Snapshot()
+	return Snapshot(), nil
 }
 
-// ClearOverride drops one override ("ror", "fan_speed", "drum_rpm") or all.
-func ClearOverride(param string) Status {
+// ClearOverride drops one override ("ror", "fan_speed", "drum_rpm") or all
+// ("all" or ""). Any other name is rejected rather than treated as "all".
+func ClearOverride(param string) (Status, error) {
 	state.mu.Lock()
 	switch param {
 	case "ror":
@@ -295,45 +344,53 @@ func ClearOverride(param string) Status {
 		state.ov.FanSpeed = nil
 	case "drum_rpm":
 		state.ov.DrumRPM = nil
-	default:
+	case "all", "":
 		state.ov = Overrides{}
+	default:
+		state.mu.Unlock()
+		return Snapshot(), invalid("unknown override param")
 	}
 	if state.running {
 		state.applyCommandLocked()
 	}
 	state.mu.Unlock()
-	return Snapshot()
+	return Snapshot(), nil
 }
 
 // Snapshot returns the current live status.
 func Snapshot() Status {
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	return state.snapshotLocked()
+}
 
-	dur := state.durationLocked()
-	prog := clampInt(int(math.Round(float64(state.elapsed)/float64(dur)*100)), 0, 100)
+// snapshotLocked builds the live status. Caller holds mu.
+func (r *roaster) snapshotLocked() Status {
+	dur := r.durationLocked()
+	prog := clampInt(int(math.Round(float64(r.elapsed)/float64(dur)*100)), 0, 100)
 
 	var active *Profile
-	if state.active != nil {
-		c := *state.active
+	if r.active != nil {
+		c := *r.active
 		c.Steps = append([]Step(nil), c.Steps...)
 		active = &c
 	}
 
 	return Status{
-		Running:        state.running,
-		Temperature:    round1(state.temp),
-		FanSpeed:       state.fan,
-		DrumRPM:        state.drum,
-		HeatLevel:      heatLevel(state.ror),
-		ElapsedSeconds: state.elapsed,
-		ROR:            round1(state.ror),
-		TargetROR:      round1(state.targetROR),
-		Stage:          stageFor(state.running, state.temp),
+		Running:        r.running,
+		Temperature:    round1(r.temp),
+		FanSpeed:       r.fan,
+		DrumRPM:        r.drum,
+		HeatLevel:      heatLevel(r.ror),
+		ElapsedSeconds: r.elapsed,
+		ROR:            round1(r.ror),
+		TargetROR:      round1(r.targetROR),
+		Stage:          stageFor(r.running, r.temp),
 		Progress:       prog,
-		StepIndex:      state.stepIndex,
-		Overrides:      state.ov,
+		StepIndex:      r.stepIndex,
+		Overrides:      r.ov,
 		ActiveProfile:  active,
+		Fault:          r.fault,
 	}
 }
 
@@ -344,31 +401,47 @@ func Profiles() []Profile {
 	return copyProfiles(state.profiles)
 }
 
-// SaveProfile inserts or overwrites the profile with the matching name.
-func SaveProfile(p Profile) []Profile {
-	p = normalize(p)
+// SaveProfile validates p and inserts it, or overwrites the profile with the
+// matching name. While a roast is running the active profile is locked: it can
+// neither be replaced nor deleted mid-roast (ErrActiveProfileLocked).
+func SaveProfile(p Profile) ([]Profile, error) {
+	p, err := ValidateProfile(p)
+	if err != nil {
+		return nil, err
+	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
+	if state.running && state.active != nil && state.active.Name == p.Name {
+		return nil, ErrActiveProfileLocked
+	}
 	for i := range state.profiles {
 		if state.profiles[i].Name == p.Name {
 			state.profiles[i] = p
 			if state.active != nil && state.active.Name == p.Name {
 				c := p
+				c.Steps = append([]Step(nil), p.Steps...)
 				state.active = &c
 			}
-			return copyProfiles(state.profiles)
+			return copyProfiles(state.profiles), nil
 		}
 	}
+	if len(state.profiles) >= maxProfiles {
+		return nil, ErrProfileLimit
+	}
 	state.profiles = append(state.profiles, p)
-	return copyProfiles(state.profiles)
+	return copyProfiles(state.profiles), nil
 }
 
-// DeleteProfile removes the named profile (and clears it as active if selected).
-func DeleteProfile(name string) []Profile {
+// DeleteProfile removes the named profile (and clears it as active if
+// selected). Deleting the active profile while a roast runs is refused.
+func DeleteProfile(name string) ([]Profile, error) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
+	if state.running && state.active != nil && state.active.Name == name {
+		return nil, ErrActiveProfileLocked
+	}
 	next := make([]Profile, 0, len(state.profiles))
 	for _, p := range state.profiles {
 		if p.Name != name {
@@ -379,12 +452,18 @@ func DeleteProfile(name string) []Profile {
 	if state.active != nil && state.active.Name == name {
 		state.active = nil
 	}
-	return copyProfiles(state.profiles)
+	return copyProfiles(state.profiles), nil
 }
 
-// LoadProfile selects the named profile as active. Returns false if not found.
-func LoadProfile(name string) (Status, bool) {
+// LoadProfile selects the named profile as active. Refused while a roast is
+// running (ErrRoastRunning); ErrProfileNotFound if there is no such profile.
+func LoadProfile(name string) (Status, error) {
 	state.mu.Lock()
+	if state.running {
+		st := state.snapshotLocked()
+		state.mu.Unlock()
+		return st, ErrLoadWhileRunning
+	}
 	found := false
 	for _, p := range state.profiles {
 		if p.Name == name {
@@ -395,11 +474,11 @@ func LoadProfile(name string) (Status, bool) {
 			break
 		}
 	}
-	if found && state.running {
-		state.applyCommandLocked()
-	}
 	state.mu.Unlock()
-	return Snapshot(), found
+	if !found {
+		return Snapshot(), ErrProfileNotFound
+	}
+	return Snapshot(), nil
 }
 
 // stepsLocked returns the active profile's steps. Caller holds mu.
@@ -410,37 +489,26 @@ func (r *roaster) stepsLocked() []Step {
 	return r.active.Steps
 }
 
-// durationLocked returns the active program's total length. Caller holds mu.
+// durationLocked returns the active program's total length, precomputed by
+// normalize so per-tick work never walks the step list. Caller holds mu.
 func (r *roaster) durationLocked() int {
-	total := 0
-	for _, s := range r.stepsLocked() {
-		total += s.DurationSec
-	}
-	if total <= 0 {
+	if r.active == nil || r.active.DurationSec <= 0 {
 		return defaultDuration
 	}
-	return total
+	return r.active.DurationSec
 }
 
-// normalize clamps a profile's steps into sane ranges and recomputes the derived
-// total duration, so DurationSec is always the sum of the steps.
+// normalize derives the computed fields of an already-valid profile: a hold
+// step's ror_end is pinned to its ror, and DurationSec is the sum of the steps.
+// it does not clamp -- out-of-range input is rejected by ValidateProfile.
 func normalize(p Profile) Profile {
-	steps := make([]Step, 0, len(p.Steps))
+	steps := make([]Step, len(p.Steps))
 	total := 0
-	for _, s := range p.Steps {
-		if s.Mode != ModeRamp {
-			s.Mode = ModeHold
-		}
-		s.DurationSec = clampInt(s.DurationSec, 1, 3600)
-		s.ROR = clamp(s.ROR, -50, 60)
-		if s.Mode == ModeRamp {
-			s.ROREnd = clamp(s.ROREnd, -50, 60)
-		} else {
+	for i, s := range p.Steps {
+		if s.Mode == ModeHold {
 			s.ROREnd = s.ROR
 		}
-		s.FanSpeed = clampInt(s.FanSpeed, 0, 100)
-		s.DrumRPM = clampInt(s.DrumRPM, 0, 200)
-		steps = append(steps, s)
+		steps[i] = s
 		total += s.DurationSec
 	}
 	p.Steps = steps

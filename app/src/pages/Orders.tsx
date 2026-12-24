@@ -66,9 +66,14 @@ export default function Orders() {
 			const board = await api.selectOrder(url, orderId);
 			setOrders(board.orders);
 			setActiveId(board.active_order_id);
-		} catch {
-			setError('Could not claim that order. It may have moved on — refreshing.');
+		} catch (e) {
+			// refresh first: a successful refresh clears the error banner.
 			await refresh();
+			setError(
+				e instanceof api.ApiError && e.status === 401
+					? e.message
+					: 'Could not claim that order. It may have moved on — refreshing.',
+			);
 		} finally {
 			setBusy(null);
 		}
@@ -80,6 +85,8 @@ export default function Orders() {
 			const board = await api.selectOrder(url, '');
 			setOrders(board.orders);
 			setActiveId(board.active_order_id);
+		} catch (e) {
+			setError(api.errorMessage(e, 'Could not reach the roaster.'));
 		} finally {
 			setBusy(null);
 		}

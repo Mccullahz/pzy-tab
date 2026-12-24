@@ -22,8 +22,9 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        serif: ['"Newsreader"', 'Georgia', 'serif'],
-        sans: ['"Inter"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        // fontsource registers the variable fonts under these names (see main.tsx)
+        serif: ['"Newsreader Variable"', '"Newsreader"', 'Georgia', 'serif'],
+        sans: ['"Inter Variable"', '"Inter"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
       },
       maxWidth: {
         container: '1280px',
